@@ -1,0 +1,107 @@
+// Fixed-width unsigned integers and canonical unsigned base-128 varints.
+pub enum ByteOrder { Little, Big }
+pub enum BinaryCode { Offset, Truncated, Overflow, NonCanonical }
+pub struct BinaryIssue { code: BinaryCode, position: int }
+pub struct VarUint { value: u64, next: int }
+
+func _issue(code: BinaryCode, position: int): BinaryIssue {
+    return BinaryIssue { code, position };
+}
+
+func _load(input: string, offset: int, width: int, order: ByteOrder): Result<u64, BinaryIssue> {
+    let n = len(input);
+    if (offset < 0 || offset > n) {
+        return Result<u64, BinaryIssue>.Err(_issue(BinaryCode.Offset, offset));
+    }
+    if (n - offset < width) {
+        return Result<u64, BinaryIssue>.Err(_issue(BinaryCode.Truncated, n));
+    }
+    let i = 0;
+    let value: u64 = 0;
+    while (i < width) {
+        let index = i;
+        if (order == ByteOrder.Little) { index = width - 1 - i; }
+        value = value * to_u64(256) + to_u64(byte_at(input, offset + index));
+        i += 1;
+    }
+    return Result<u64, BinaryIssue>.Ok(value);
+}
+
+func _store(value: u64, width: int, order: ByteOrder): string {
+    let out = new u8[width];
+    let remaining = value;
+    let i = 0;
+    while (i < width) {
+        let index = i;
+        if (order == ByteOrder.Big) { index = width - 1 - i; }
+        out[index] = to_u8(remaining % to_u64(256));
+        remaining /= to_u64(256);
+        i += 1;
+    }
+    return string_from_bytes(out, width);
+}
+
+pub func read_u16(input: string, offset: int, order: ByteOrder): Result<u16, BinaryIssue> {
+    let value = _load(input, offset, 2, order);
+    match (value) {
+        case Result.Ok(number): { return Result<u16, BinaryIssue>.Ok(to_u16(number)); }
+        case Result.Err(problem): { return Result<u16, BinaryIssue>.Err(problem); }
+    }
+}
+
+pub func read_u32(input: string, offset: int, order: ByteOrder): Result<u32, BinaryIssue> {
+    let value = _load(input, offset, 4, order);
+    match (value) {
+        case Result.Ok(number): { return Result<u32, BinaryIssue>.Ok(to_u32(number)); }
+        case Result.Err(problem): { return Result<u32, BinaryIssue>.Err(problem); }
+    }
+}
+
+pub func read_u64(input: string, offset: int, order: ByteOrder): Result<u64, BinaryIssue> {
+    return _load(input, offset, 8, order);
+}
+
+pub func write_u16(value: u16, order: ByteOrder): string { return _store(to_u64(value), 2, order); }
+pub func write_u32(value: u32, order: ByteOrder): string { return _store(to_u64(value), 4, order); }
+pub func write_u64(value: u64, order: ByteOrder): string { return _store(value, 8, order); }
+
+pub func write_varuint(value: u64): string {
+    let out = new u8[10];
+    let remaining = value;
+    let i = 0;
+    while (remaining >= to_u64(128)) {
+        out[i] = to_u8(remaining % to_u64(128) + to_u64(128));
+        remaining /= to_u64(128);
+        i += 1;
+    }
+    out[i] = to_u8(remaining);
+    return string_from_bytes(out, i + 1);
+}
+
+pub func read_varuint(input: string, offset: int): Result<VarUint, BinaryIssue> {
+    let n = len(input);
+    if (offset < 0 || offset > n) {
+        return Result<VarUint, BinaryIssue>.Err(_issue(BinaryCode.Offset, offset));
+    }
+    let i = 0;
+    let value: u64 = 0;
+    let factor: u64 = 1;
+    while (i < 10 && i < n - offset) {
+        let index = offset + i;
+        let byte = byte_at(input, index);
+        if (i == 9 && byte > 1) {
+            return Result<VarUint, BinaryIssue>.Err(_issue(BinaryCode.Overflow, index));
+        }
+        let digit = byte % 128;
+        if (byte < 128) {
+            if (i > 0 && digit == 0) {
+                return Result<VarUint, BinaryIssue>.Err(_issue(BinaryCode.NonCanonical, index));
+            }
+            return Result<VarUint, BinaryIssue>.Ok(VarUint { value + to_u64(digit) * factor, index + 1 });
+        }
+        value += to_u64(digit) * factor;
+        factor *= to_u64(128);
+        i += 1;
+    }
+    return Result<VarUint, BinaryIssue>.Err(_issue(BinaryCode.Truncated, n));
+}

@@ -1,0 +1,76 @@
+import "std:binary" as b;
+let max: u64 = 18446744073709551615;
+let order = b.ByteOrder.Big;
+let encoded = b.write_u64(max, order);
+assert(len(encoded) == 8);
+assert(byte_at(encoded, 0) == 255);
+match (b.read_u64(encoded, 0, order)) {
+    case Result.Ok(value): { assert(value == max); }
+    case Result.Err(problem): { print problem.code; exit(1); }
+}
+let varint = b.write_varuint(max);
+assert(len(varint) == 10);
+assert(byte_at(varint, 9) == 1);
+match (b.read_varuint("X" + varint + "Y", 1)) {
+    case Result.Ok(value): { assert(value.value == max); assert(value.next == 11); }
+    case Result.Err(problem): { print problem.code; exit(2); }
+}
+let field16: u16 = 43981;
+let field32: u32 = 2309737967;
+let field64: u64 = 81985529216486895;
+let msb = b.ByteOrder.Big;
+let lsb = b.ByteOrder.Little;
+let a = b.write_u16(field16, msb);
+assert(byte_at(a, 0) == 171 && byte_at(a, 1) == 205);
+match (b.read_u16("P" + a + "Q", 1, msb)) {
+    case Result.Ok(value): { assert(value == field16); }
+    case Result.Err(problem): { exit(10); }
+}
+let c = b.write_u32(field32, lsb);
+assert(byte_at(c, 0) == 239 && byte_at(c, 3) == 137);
+match (b.read_u32(c, 0, lsb)) {
+    case Result.Ok(value): { assert(value == field32); }
+    case Result.Err(problem): { exit(11); }
+}
+let d = b.write_u64(field64, lsb);
+assert(byte_at(d, 0) == 239 && byte_at(d, 7) == 1);
+match (b.read_u64(d, 0, lsb)) {
+    case Result.Ok(value): { assert(value == field64); }
+    case Result.Err(problem): { exit(12); }
+}
+func expect_u64_issue(input: string, offset: int, code: b.BinaryCode, pos: int) {
+    match (b.read_u64(input, offset, b.ByteOrder.Big)) {
+        case Result.Ok(value): { exit(13); }
+        case Result.Err(problem): { assert(problem.code == code && problem.position == pos); }
+    }
+}
+func expect_var_issue(input: string, offset: int, code: b.BinaryCode, pos: int) {
+    match (b.read_varuint(input, offset)) {
+        case Result.Ok(value): { exit(14); }
+        case Result.Err(problem): { assert(problem.code == code && problem.position == pos); }
+    }
+}
+expect_u64_issue("abc", -1, b.BinaryCode.Offset, -1);
+expect_u64_issue("abc", 2147483647, b.BinaryCode.Offset, 2147483647);
+expect_u64_issue("abc", 3, b.BinaryCode.Truncated, 3);
+expect_u64_issue("abc", 0, b.BinaryCode.Truncated, 3);
+expect_var_issue("", 0, b.BinaryCode.Truncated, 0);
+expect_var_issue("", 1, b.BinaryCode.Offset, 1);
+let bytes = new u8[11];
+let index = 0;
+while (index < len(bytes)) { bytes[index] = to_u8(128); index += 1; }
+expect_var_issue(string_from_bytes(bytes, 9), 0, b.BinaryCode.Truncated, 9);
+expect_var_issue(string_from_bytes(bytes, 11), 0, b.BinaryCode.Overflow, 9);
+bytes[9] = to_u8(2);
+expect_var_issue(string_from_bytes(bytes, 10), 0, b.BinaryCode.Overflow, 9);
+bytes[1] = to_u8(0);
+expect_var_issue(string_from_bytes(bytes, 2), 0, b.BinaryCode.NonCanonical, 1);
+let zero = b.write_varuint(to_u64(0));
+assert(len(zero) == 1 && byte_at(zero, 0) == 0);
+let small = b.write_varuint(to_u64(300));
+assert(len(small) == 2 && byte_at(small, 0) == 172 && byte_at(small, 1) == 2);
+match (b.read_varuint(small, 0)) {
+    case Result.Ok(value): { assert(value.value == to_u64(300)); assert(value.next == 2); }
+    case Result.Err(problem): { exit(15); }
+}
+print "binary ok";
