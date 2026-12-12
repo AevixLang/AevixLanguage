@@ -126,13 +126,13 @@ int32_t __aevix_terminal_keys_close(int32_t handle) {
 #endif
 }
 
-int32_t __aevix_terminal_keys_read(int32_t handle, int32_t timeout_ms) {
+int32_t __aevix_terminal_keys_read_status(int32_t handle, int32_t timeout_ms) {
 #if defined(_WIN32)
     (void)handle; (void)timeout_ms;
-    return -2;
+    return -8; /* unsupported */
 #else
-    if (!aevix_raw_active || handle != aevix_raw_handle) return -2;
-    if (timeout_ms < 0 || timeout_ms > 60000) return -3;
+    if (!aevix_raw_active || handle != aevix_raw_handle) return -5;
+    if (timeout_ms < 0 || timeout_ms > 60000) return -6;
     if (aevix_key_queued >= 0) {
         int32_t result = aevix_key_queued;
         aevix_key_queued = -1;
@@ -159,14 +159,18 @@ int32_t __aevix_terminal_keys_read(int32_t handle, int32_t timeout_ms) {
             return -1;
         }
         if (ready < 0) {
-            if (errno == EINTR) return -1;
+            if (errno == EINTR) return -7;
             return -3;
         }
-        if (!(fd.revents & POLLIN)) return -2;
+        if (!(fd.revents & POLLIN)) return fd.revents & POLLHUP ? -2 : -9;
         unsigned char byte;
         ssize_t size = read(STDIN_FILENO, &byte, 1);
         if (size == 0) return -2;
-        if (size < 0) return errno == EINTR || errno == EAGAIN ? -1 : -3;
+        if (size < 0) {
+            if (errno == EINTR) return -7;
+            if (errno == EAGAIN) return -1;
+            return -3;
+        }
         if (aevix_key_state == 0) {
             if (byte != 27) return byte;
             aevix_key_state = 1;
@@ -192,4 +196,16 @@ int32_t __aevix_terminal_keys_read(int32_t handle, int32_t timeout_ms) {
         if (now >= deadline) return -1; // keep a partial sequence for next call
     }
 #endif
+}
+
+// Preserve every established legacy code while exposing exact causes to
+// std:terminal.read_event. Both APIs share the same decoder/session.
+int32_t __aevix_terminal_keys_read(int32_t handle, int32_t timeout_ms) {
+    const int32_t status = __aevix_terminal_keys_read_status(handle, timeout_ms);
+    switch (status) {
+        case -5: case -8: case -9: return -2;
+        case -6: return -3;
+        case -7: return -1;
+        default: return status;
+    }
 }

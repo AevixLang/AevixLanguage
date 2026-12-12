@@ -1225,7 +1225,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
-            {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"},
+            {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -2402,7 +2402,8 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
         }
 
         if (call->callee == "terminal_keys_open" || call->callee == "terminal_keys_close" ||
-            call->callee == "terminal_keys_read") {
+            call->callee == "terminal_keys_read" ||
+            call->callee == "terminal_keys_read_status") {
             const size_t count = call->callee == "terminal_keys_open" ? 0 :
                 (call->callee == "terminal_keys_close" ? 1 : 2);
             if (call->args.size() != count) error(call->callee + "() has invalid arity");
