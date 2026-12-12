@@ -1,0 +1,8 @@
+import "library.aev" as a;
+import "library.aev" as b;
+
+print a.parameter(a.Item { 3 });
+print a.scopes();
+print a.loops();
+print a.patterns(a.Item { 5 });
+print b.parameter(b.Item { 9 });

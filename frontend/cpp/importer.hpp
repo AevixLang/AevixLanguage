@@ -70,16 +70,45 @@ inline void rename_type(const RenameFn& fn, std::optional<std::string>& name) {
     if (name) rename_type(fn, *name);
 }
 
-inline void rename_expr(ExprPtr& e, const RenameFn& fn);
+// Only ambiguous member receivers consult value bindings. Calls currently
+// have named (not first-class) callees; explicit type positions likewise use
+// the declaration namespace, regardless of names of locals.
+struct RenameScope {
+    const RenameScope* parent;
+    std::set<std::string> names{};
+    bool contains(const std::string& name) const {
+        for (auto* scope = this; scope; scope = scope->parent)
+            if (scope->names.count(name)) return true;
+        return false;
+    }
+};
 
-inline void rename_expr_node(ExprVariant& node, const RenameFn& fn) {
+inline void add_let_binding(RenameScope& scope, const StmtPtr& stmt) {
+    if (const auto* l = std::get_if<Let>(&stmt->node))
+        scope.names.insert(l->name);
+}
+
+inline void add_match_binding(RenameScope& scope, const ExprPtr& value) {
+    // Payload patterns are represented by a qualified Call and one bare
+    // Variable; sema validates the variant/scrutinee pair. The binder is
+    // not in scope in the pattern itself or any other arm.
+    const auto* call = std::get_if<Call>(&value->node);
+    if (!call || call->callee.find('.') == std::string::npos ||
+        call->args.size() != 1 || !call->explicit_ref_args.empty()) return;
+    if (const auto* var = std::get_if<Variable>(&call->args[0]->node); var && var->name != "_")
+        scope.names.insert(var->name);
+}
+
+inline void rename_expr(ExprPtr& e, const RenameFn& fn, const RenameScope* scope = nullptr);
+
+inline void rename_expr_node(ExprVariant& node, const RenameFn& fn, const RenameScope* scope) {
     if (std::holds_alternative<Variable>(node)) {
         return; // bare values are never renamed: a local may shadow a decl
     } else if (auto* a = std::get_if<ArrayLit>(&node)) {
-        for (auto& el : a->elements) rename_expr(el, fn);
+        for (auto& el : a->elements) rename_expr(el, fn, scope);
     } else if (auto* n = std::get_if<NewExpr>(&node)) {
         rename_type(fn, n->base_type);
-        rename_expr(n->size, fn);
+        rename_expr(n->size, fn, scope);
     } else if (auto* c = std::get_if<Call>(&node)) {
         if (read_applied_type(c->callee)) {
             rename_type(fn, c->callee);
@@ -92,9 +121,10 @@ inline void rename_expr_node(ExprVariant& node, const RenameFn& fn) {
                 c->callee = owner + c->callee.substr(dot);
             }
         }
-        for (auto& arg : c->args) rename_expr(arg, fn);
+        for (auto& arg : c->args) rename_expr(arg, fn, scope);
     } else if (auto* m = std::get_if<MemberAccess>(&node)) {
         if (auto* v = std::get_if<Variable>(&m->object->node)) {
+            if (scope && scope->contains(v->name)) return;
             std::string qualified = v->name + "." + m->member;
             std::string mapped = fn(qualified);
             if (!mapped.empty()) {
@@ -104,86 +134,99 @@ inline void rename_expr_node(ExprVariant& node, const RenameFn& fn) {
             rename_type(fn, v->name);
             return;
         }
-        rename_expr(m->object, fn);
+        rename_expr(m->object, fn, scope);
     } else if (auto* i = std::get_if<Index>(&node)) {
-        rename_expr(i->object, fn);
-        rename_expr(i->index, fn);
+        rename_expr(i->object, fn, scope);
+        rename_expr(i->index, fn, scope);
     } else if (auto* s = std::get_if<StructLiteral>(&node)) {
         rename_type(fn, s->name);
-        for (auto& arg : s->args) rename_expr(arg, fn);
+        for (auto& arg : s->args) rename_expr(arg, fn, scope);
     } else if (auto* p = std::get_if<Propagate>(&node)) {
-        rename_expr(p->operand, fn);
+        rename_expr(p->operand, fn, scope);
     } else if (auto* u = std::get_if<UnaryMinus>(&node)) {
-        rename_expr(u->operand, fn);
+        rename_expr(u->operand, fn, scope);
     } else if (auto* l = std::get_if<LogicalNot>(&node)) {
-        rename_expr(l->operand, fn);
+        rename_expr(l->operand, fn, scope);
     } else if (auto* b = std::get_if<Add>(&node)) {
-        rename_expr(b->left, fn); rename_expr(b->right, fn);
+        rename_expr(b->left, fn, scope); rename_expr(b->right, fn, scope);
     } else if (auto* b = std::get_if<Sub>(&node)) {
-        rename_expr(b->left, fn); rename_expr(b->right, fn);
+        rename_expr(b->left, fn, scope); rename_expr(b->right, fn, scope);
     } else if (auto* b = std::get_if<Mul>(&node)) {
-        rename_expr(b->left, fn); rename_expr(b->right, fn);
+        rename_expr(b->left, fn, scope); rename_expr(b->right, fn, scope);
     } else if (auto* b = std::get_if<Div>(&node)) {
-        rename_expr(b->left, fn); rename_expr(b->right, fn);
+        rename_expr(b->left, fn, scope); rename_expr(b->right, fn, scope);
     } else if (auto* b = std::get_if<Mod>(&node)) {
-        rename_expr(b->left, fn); rename_expr(b->right, fn);
+        rename_expr(b->left, fn, scope); rename_expr(b->right, fn, scope);
     } else if (auto* c = std::get_if<CmpOp>(&node)) {
-        rename_expr(c->left, fn); rename_expr(c->right, fn);
+        rename_expr(c->left, fn, scope); rename_expr(c->right, fn, scope);
     } else if (auto* b = std::get_if<And>(&node)) {
-        rename_expr(b->left, fn); rename_expr(b->right, fn);
+        rename_expr(b->left, fn, scope); rename_expr(b->right, fn, scope);
     } else if (auto* b = std::get_if<Or>(&node)) {
-        rename_expr(b->left, fn); rename_expr(b->right, fn);
+        rename_expr(b->left, fn, scope); rename_expr(b->right, fn, scope);
     } else if (auto* m = std::get_if<MatchExpr>(&node)) {
-        rename_expr(m->scrutinee, fn);
-        for (auto& c : m->cases) { rename_expr(c.value, fn); rename_expr(c.body, fn); }
-        if (m->default_body) rename_expr(*m->default_body, fn);
+        rename_expr(m->scrutinee, fn, scope);
+        for (auto& c : m->cases) {
+            RenameScope arm{scope};
+            add_match_binding(arm, c.value);
+            rename_expr(c.value, fn, scope);
+            rename_expr(c.body, fn, &arm);
+        }
+        if (m->default_body) rename_expr(*m->default_body, fn, scope);
     }
 }
 
-inline void rename_expr(ExprPtr& e, const RenameFn& fn) {
+inline void rename_expr(ExprPtr& e, const RenameFn& fn, const RenameScope* scope) {
     if (!e) return;
-    rename_expr_node(e->node, fn);
+    rename_expr_node(e->node, fn, scope);
 }
 
-inline void rename_stmts(std::vector<StmtPtr>& body, const RenameFn& fn);
+inline void rename_stmts(std::vector<StmtPtr>& body, const RenameFn& fn, const RenameScope* scope = nullptr);
 
-inline void rename_stmt(StmtPtr& s, const RenameFn& fn) {
+inline void rename_stmt(StmtPtr& s, const RenameFn& fn, const RenameScope* scope = nullptr) {
     if (auto* l = std::get_if<Let>(&s->node)) {
-        rename_expr(l->value, fn);
+        rename_expr(l->value, fn, scope);
         rename_type(fn, l->var_type);
     } else if (auto* h = std::get_if<Hot>(&s->node)) {
-        rename_stmts(h->body, fn);
+        rename_stmts(h->body, fn, scope);
     } else if (auto* e = std::get_if<Epoch>(&s->node)) {
-        rename_stmts(e->body, fn);
+        rename_stmts(e->body, fn, scope);
     } else if (auto* p = std::get_if<Print>(&s->node)) {
-        for (auto& a : p->args) rename_expr(a, fn);
+        for (auto& a : p->args) rename_expr(a, fn, scope);
     } else if (auto* i = std::get_if<If>(&s->node)) {
-        rename_expr(i->condition, fn);
-        rename_stmts(i->then_body, fn);
-        if (i->else_body) rename_stmts(*i->else_body, fn);
+        rename_expr(i->condition, fn, scope);
+        rename_stmts(i->then_body, fn, scope);
+        if (i->else_body) rename_stmts(*i->else_body, fn, scope);
     } else if (auto* w = std::get_if<While>(&s->node)) {
-        rename_expr(w->condition, fn);
-        rename_stmts(w->body, fn);
+        rename_expr(w->condition, fn, scope);
+        rename_stmts(w->body, fn, scope);
     } else if (auto* f = std::get_if<For>(&s->node)) {
-        if (f->init) rename_stmt(*f->init, fn);
-        if (f->condition) rename_expr(*f->condition, fn);
-        if (f->step) rename_stmt(*f->step, fn);
-        rename_stmts(f->body, fn);
-    } else if (auto* f = std::get_if<ForIn>(&s->node)) {
-        rename_expr(f->iterable, fn);
-        rename_stmts(f->body, fn);
-    } else if (auto* r = std::get_if<Return>(&s->node)) {
-        if (r->value) rename_expr(*r->value, fn);
-    } else if (auto* a = std::get_if<Assign>(&s->node)) {
-        rename_expr(a->target, fn);
-        rename_expr(a->value, fn);
-    } else if (auto* m = std::get_if<Match>(&s->node)) {
-        rename_expr(m->scrutinee, fn);
-        for (auto& c : m->cases) {
-            rename_expr(c.value, fn);
-            rename_stmts(c.body, fn);
+        RenameScope loop{scope};
+        if (f->init) {
+            rename_stmt(*f->init, fn, &loop);
+            add_let_binding(loop, *f->init);
         }
-        if (m->default_body) rename_stmts(*m->default_body, fn);
+        if (f->condition) rename_expr(*f->condition, fn, &loop);
+        if (f->step) rename_stmt(*f->step, fn, &loop);
+        rename_stmts(f->body, fn, &loop);
+    } else if (auto* f = std::get_if<ForIn>(&s->node)) {
+        rename_expr(f->iterable, fn, scope);
+        RenameScope loop{scope};
+        loop.names.insert(f->var);
+        rename_stmts(f->body, fn, &loop);
+    } else if (auto* r = std::get_if<Return>(&s->node)) {
+        if (r->value) rename_expr(*r->value, fn, scope);
+    } else if (auto* a = std::get_if<Assign>(&s->node)) {
+        rename_expr(a->target, fn, scope);
+        rename_expr(a->value, fn, scope);
+    } else if (auto* m = std::get_if<Match>(&s->node)) {
+        rename_expr(m->scrutinee, fn, scope);
+        for (auto& c : m->cases) {
+            RenameScope arm{scope};
+            add_match_binding(arm, c.value);
+            rename_expr(c.value, fn, scope);
+            rename_stmts(c.body, fn, &arm);
+        }
+        if (m->default_body) rename_stmts(*m->default_body, fn, scope);
     } else if (auto* f = std::get_if<FuncDecl>(&s->node)) {
         std::string mapped = fn(f->name);
         if (!mapped.empty()) f->name = mapped;
@@ -194,7 +237,12 @@ inline void rename_stmt(StmtPtr& s, const RenameFn& fn) {
         };
         for (auto& p : f->params) rename_type(function_scope, p.var_type);
         rename_type(function_scope, f->return_type);
-        rename_stmts(f->body, function_scope);
+        // Functions keep their existing independent local scope. Top-level
+        // variable names are not function-local binders (even though the
+        // import walker encounters their statements in the same vector).
+        RenameScope parameters{nullptr};
+        for (const auto& p : f->params) parameters.names.insert(p.name);
+        rename_stmts(f->body, function_scope, &parameters);
     } else if (auto* st = std::get_if<StructDecl>(&s->node)) {
         std::string mapped = fn(st->name);
         if (!mapped.empty()) st->name = mapped;
@@ -210,14 +258,18 @@ inline void rename_stmt(StmtPtr& s, const RenameFn& fn) {
         for (auto& variant : e->variants)
             rename_type(fn, variant.payload);
     } else if (auto* d = std::get_if<Defer>(&s->node)) {
-        rename_expr(d->call, fn);
+        rename_expr(d->call, fn, scope);
     } else if (auto* e = std::get_if<Expr>(&s->node)) {
-        rename_expr_node(e->node, fn);
+        rename_expr_node(e->node, fn, scope);
     }
 }
 
-inline void rename_stmts(std::vector<StmtPtr>& body, const RenameFn& fn) {
-    for (auto& s : body) rename_stmt(s, fn);
+inline void rename_stmts(std::vector<StmtPtr>& body, const RenameFn& fn, const RenameScope* scope) {
+    RenameScope block{scope};
+    for (auto& s : body) {
+        rename_stmt(s, fn, &block);
+        add_let_binding(block, s);
+    }
 }
 
 // Instantiate explicit applications in the resolved program, then visit the
