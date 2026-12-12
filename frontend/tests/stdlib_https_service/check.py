@@ -17,14 +17,26 @@ def check(program, openssl):
             subprocess.run([openssl, *cmd], cwd=parent, check=True, stdout=subprocess.DEVNULL,
                            stderr=subprocess.PIPE, timeout=15)
 
+        (parent / "ca.cnf").write_text(
+            "[req]\ndistinguished_name=dn\nx509_extensions=ca\n"
+            "[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\n"
+            "keyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n"
+        )
         run("req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
-            "-subj", "/CN=Aevix local TLS CA", "-keyout", "ca.key", "-out", "ca.pem")
+            "-config", "ca.cnf", "-subj", "/CN=Aevix local TLS CA",
+            "-keyout", "ca.key", "-out", "ca.pem")
         run("req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=localhost",
             "-keyout", "leaf.key", "-out", "leaf.csr")
-        (parent / "leaf.ext").write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n")
+        (parent / "leaf.ext").write_text(
+            "basicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n"
+            "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n"
+        )
         run("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
             "-CAcreateserial", "-out", "leaf.pem", "-days", "1", "-extfile", "leaf.ext")
         ctx = ssl.create_default_context(cafile=str(parent / "ca.pem"))
+        ctx.verify_flags |= ssl.VERIFY_X509_STRICT
         with subprocess.Popen([program, parent / "leaf.pem", parent / "leaf.key"],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
