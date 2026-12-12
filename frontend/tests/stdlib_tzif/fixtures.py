@@ -64,7 +64,37 @@ def cases():
     report.append(("fixed-v3", quarter, [(-(1<<63), (20700, False, "QTR")),
                                          (-1, (20700, False, "QTR")), (0, (20700, False, "QTR")),
                                          ((1<<63)-1, (20700, False, "QTR"))]))
-    report.append(("all-footer", tzif(b"2", (), (), ((0, 0, 0),), b"UTC\0", b"UTC0"), [(0, "outside")]))
+    report.append(("utc-footer", tzif(b"2", (), (), ((3600, 0, 0),), b"IGN\0", b"UTC0"),
+                   [(-(1<<63), (0, False, "UTC")), (0, (0, False, "UTC")), ((1<<63)-1, (0, False, "UTC"))]))
+    report.append(("east-footer", tzif(b"3", (), (), ((10800, 0, 0),), b"+03\0", b"<+03>-3"),
+                   [(0, (10800, False, "+03")), (4102444800, (10800, False, "+03"))]))
+    report.append(("west-footer", tzif(b"2", (), (), ((-18000, 0, 0),), b"EST\0", b"EST+5"),
+                   [(0, (-18000, False, "EST"))]))
+    report.append(("seconds-footer", tzif(b"2", (), (), ((20725, 0, 0),), b"XYZ\0", b"XYZ-5:45:25"),
+                   [(0, (20725, False, "XYZ"))]))
+    report.append(("edge-footer", tzif(b"3", (), (), ((-89999, 0, 0),), b"OFF\0", b"OFF24:59:59"),
+                   [(0, (-89999, False, "OFF"))]))
+    report.append(("unknown-footer", tzif(b"2", (), (), ((0, 0, 0),), b"-00\0", b"<-00>0"),
+                   [(0, "unknown")]))
+    report.append(("fixed-after-history",
+                   tzif(b"2", (0, 100), (0, 1), ((0, 0, 0), (10800, 0, 4)),
+                        b"OFF\0+03\0", b"<+03>-3"),
+                   [(99, (0, False, "OFF")), (100, (10800, False, "+03")),
+                    (4102444800, (10800, False, "+03"))]))
+    for index, tail in enumerate((
+        b"", b"UTC0EDT", b"EST5EDT,M3.2.0,M11.1.0", b"UTC0,garbage",
+        b"UT0", b"UTC", b"<A_3>-3", b"<+03-3", b"UTC+", b"UTC25",
+        b"UTC0:60", b"UTC0:00:60", b"UTC0:1", b"UTC0:03:", b"UTC0 ",
+        b" UTC0", b"UTC000", b"A" * 65 + b"0",
+    )):
+        if not tail:
+            continue  # The zero-transitions, empty-tail case remains supported by type zero.
+        report.append((f"unsupported-footer-{index}",
+                       tzif(b"2", (), (), ((0, 0, 0),), b"UTC\0", tail), [(0, "outside")]))
+    for index, kind in enumerate(((10801, 0, 0), (10800, 1, 0), (10800, 0, 4))):
+        report.append((f"inconsistent-fixed-footer-{index}",
+                       tzif(b"3", (0,), (0,), (kind,), b"+03\0BAD\0", b"<+03>-3"),
+                       [(-1, "malformed"), (0, "malformed")]))
     report.append(("unknown-start", tzif(b"3", (0, 86400), (1, 0), ((0, 0, 0), (1, 0, 4)), b"-00\0ONE\0"),
                    [(-1, "unknown"), (0, (1, False, "ONE")), (86400, "outside")]))
     extremes = tzif(b"3", (-(1<<63), (1<<63)-1), (0, 0), ((-1, 0, 0),), b"X\0")
@@ -115,10 +145,11 @@ def cases():
 
 def verify_oracle():
     # Optional independent cross-check; core fixtures and test suite work on Python 3.8.
-    from zoneinfo import ZoneInfo
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     checked = 0
     for name, wire, rows in cases():
-        if name not in ("history-v2", "fixed-v3"):
+        if name not in ("history-v2", "fixed-v3", "utc-footer", "east-footer",
+                        "west-footer", "seconds-footer", "fixed-after-history"):
             continue
         zone = ZoneInfo.from_file(io.BytesIO(wire), key=f"Test/{name}")
         for timestamp, expected in rows:
@@ -128,7 +159,16 @@ def verify_oracle():
             observed = (int(local.utcoffset().total_seconds()), bool(local.dst()), local.tzname())
             assert expected == observed, (name, timestamp, expected, observed)
             checked += 1
-    print(f"Python zoneinfo independently matched {checked} historical results")
+    print(f"Python zoneinfo independently matched {checked} historical and fixed-tail results")
+    for key, offset, designation in (("Etc/UTC", 0, "UTC"), ("Etc/GMT-3", 10800, "+03")):
+        try:
+            actual = EPOCH.astimezone(ZoneInfo(key))
+        except ZoneInfoNotFoundError:
+            print(f"{key}: no installed data (not downloaded)")
+            continue
+        observed = (int(actual.utcoffset().total_seconds()), actual.tzname())
+        assert observed == (offset, designation), (key, observed)
+        print(f"{key}: {observed[0]} seconds, {observed[1]}")
 
 
 if __name__ == "__main__":

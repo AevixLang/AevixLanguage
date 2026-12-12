@@ -1,4 +1,4 @@
-// Bounded TZif v2/v3 historical reader. No IO, timezone discovery or footer rule evaluation.
+// Bounded TZif v2/v3: historical transitions and validated constant footers.
 pub enum Error { Ok, Malformed, Limit, UnsupportedVersion, LeapTable, OutsideTable, UnknownLocalTime }
 
 pub struct Zone {
@@ -8,7 +8,10 @@ pub struct Zone {
     transition_count: int,
     type_count: int,
     designation_bytes: int,
-    tail_present: bool
+    tail_present: bool,
+    tail_fixed: bool,
+    tail_offset: int,
+    tail_name: string
 }
 
 pub struct Offset { utc_offset_seconds: int, is_dst: bool, designation: string }
@@ -16,7 +19,7 @@ pub struct Offset { utc_offset_seconds: int, is_dst: bool, designation: string }
 pub func max_bytes(): int { return 262144; }
 pub func max_transitions(): int { return 8192; }
 
-func _failed(problem: Error): Zone { return Zone { problem, "", 0, 0, 0, 0, false }; }
+func _failed(problem: Error): Zone { return Zone { problem, "", 0, 0, 0, 0, false, false, 0, "" }; }
 
 func _u32(data: string, start: int): i64 {
     let n = to_i64(0);
@@ -136,6 +139,101 @@ func _validate_wide(data: string, start: int, header: Header): bool {
     return true;
 }
 
+struct FixedTail { supported: bool, offset: int, name: string }
+
+func _no_fixed_tail(): FixedTail { return FixedTail { false, 0, "" }; }
+
+func _alpha(byte: int): bool {
+    return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122);
+}
+
+func _digit(byte: int): bool { return byte >= 48 && byte <= 57; }
+
+func _quoted_name_byte(byte: int): bool {
+    return _alpha(byte) || _digit(byte) || byte == 43 || byte == 45;
+}
+
+func _two_digits(data: string, start: int, end: int): int {
+    if (start + 2 > end) { return -1; }
+    let left = byte_at(data, start);
+    let right = byte_at(data, start + 1);
+    if (!_digit(left) || !_digit(right)) { return -1; }
+    return (left - 48) * 10 + right - 48;
+}
+
+func _fixed_tail(data: string, start: int, end: int): FixedTail {
+    if (start >= end) { return _no_fixed_tail(); }
+    let name_start = start;
+    let at = start;
+    let quoted = byte_at(data, start) == 60;
+    if (quoted) {
+        name_start += 1;
+        at += 1;
+        while (at < end && _quoted_name_byte(byte_at(data, at))) { at += 1; }
+        if (at == end || byte_at(data, at) != 62) { return _no_fixed_tail(); }
+    } else {
+        while (at < end && _alpha(byte_at(data, at))) { at += 1; }
+    }
+    let name_size = at - name_start;
+    if (name_size < 3 || name_size > 64) { return _no_fixed_tail(); }
+    if (quoted) { at += 1; }
+    if (at == end) { return _no_fixed_tail(); }
+
+    // POSIX TZ offsets express what must be added to local time to get UTC.
+    // TZif lookups return the opposite sign, i.e. seconds east of UTC.
+    let east_sign = -1;
+    let sign = byte_at(data, at);
+    if (sign == 43 || sign == 45) {
+        if (sign == 45) { east_sign = 1; }
+        at += 1;
+    }
+    if (at == end || !_digit(byte_at(data, at))) { return _no_fixed_tail(); }
+    let hours = byte_at(data, at) - 48;
+    at += 1;
+    if (at < end && _digit(byte_at(data, at))) {
+        hours = hours * 10 + byte_at(data, at) - 48;
+        at += 1;
+    }
+    if (hours > 24) { return _no_fixed_tail(); }
+    let minutes = 0;
+    let seconds = 0;
+    if (at < end && byte_at(data, at) == 58) {
+        minutes = _two_digits(data, at + 1, end);
+        if (minutes < 0 || minutes > 59) { return _no_fixed_tail(); }
+        at += 3;
+        if (at < end && byte_at(data, at) == 58) {
+            seconds = _two_digits(data, at + 1, end);
+            if (seconds < 0 || seconds > 59) { return _no_fixed_tail(); }
+            at += 3;
+        }
+    }
+    // Any remaining bytes might contain a DST abbreviation/rule or a
+    // malformed suffix. Do not silently interpret a constant prefix.
+    if (at != end) { return _no_fixed_tail(); }
+    let name = substr(data, name_start, name_size);
+    return FixedTail { true, east_sign * (hours * 3600 + minutes * 60 + seconds), name };
+}
+
+func _fixed_tail_agrees(data: string, start: int, header: Header, tail: FixedTail): bool {
+    if (!tail.supported || header.transitions == 0) { return true; }
+    let types = start + header.transitions * 9;
+    let last_index = byte_at(data, types - 1);
+    let at = types + last_index * 6;
+    if (_signed(data, at, 4) != to_i64(tail.offset) || byte_at(data, at + 4) != 0) {
+        return false;
+    }
+    let chars = types + header.types * 6;
+    let designation = chars + byte_at(data, at + 5);
+    let width = _designation_width(data, designation, chars + header.chars);
+    return width >= 0 && substr(data, designation, width) == tail.name;
+}
+
+func _lookup_tail(data: Zone): Result<Offset, Error> {
+    if (!data.tail_fixed) { return Result<Offset, Error>.Err(Error.OutsideTable); }
+    if (data.tail_name == "-00") { return Result<Offset, Error>.Err(Error.UnknownLocalTime); }
+    return Result<Offset, Error>.Ok(Offset { data.tail_offset, false, data.tail_name });
+}
+
 pub func parse(data: string): Zone {
     if (len(data) > max_bytes()) { return _failed(Error.Limit); }
     let narrow = _header(data, 0);
@@ -158,7 +256,10 @@ pub func parse(data: string): Zone {
         i += 1;
     }
     if (!_validate_wide(data, data_at, wide)) { return _failed(Error.Malformed); }
-    return Zone { Error.Ok, data, data_at, wide.transitions, wide.types, wide.chars, tail_bytes > 0 };
+    let fixed = _fixed_tail(data, footer + 1, len(data) - 1);
+    if (!_fixed_tail_agrees(data, data_at, wide, fixed)) { return _failed(Error.Malformed); }
+    return Zone { Error.Ok, data, data_at, wide.transitions, wide.types, wide.chars,
+        tail_bytes > 0, fixed.supported, fixed.offset, fixed.name };
 }
 
 pub func lookup(zone: Zone, epoch_seconds: i64): Result<Offset, Error> {
@@ -176,13 +277,13 @@ pub func lookup(zone: Zone, epoch_seconds: i64): Result<Offset, Error> {
     let chars = types + zone.type_count * 6;
     let end = chars + zone.designation_bytes;
     if (end > len(zone.wire) - 2) { return Result<Offset, Error>.Err(Error.Malformed); }
-    if (zone.transition_count == 0 && zone.tail_present) {
-        return Result<Offset, Error>.Err(Error.OutsideTable);
+    if (zone.tail_fixed && (!zone.tail_present || len(zone.tail_name) < 3 ||
+        len(zone.tail_name) > 64 || !_offset_valid(to_i64(zone.tail_offset)))) {
+        return Result<Offset, Error>.Err(Error.Malformed);
     }
+    if (zone.transition_count == 0 && zone.tail_present) { return _lookup_tail(zone); }
     if (zone.transition_count > 0 &&
-        epoch_seconds >= _signed(zone.wire, indices - 8, 8)) {
-        return Result<Offset, Error>.Err(Error.OutsideTable);
-    }
+        epoch_seconds >= _signed(zone.wire, indices - 8, 8)) { return _lookup_tail(zone); }
 
     // Upper-bound search: first transition strictly greater than the query.
     let low = 0;
