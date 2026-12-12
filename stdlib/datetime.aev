@@ -1,0 +1,209 @@
+// Fixed-offset RFC 3339 and Unix epoch conversion; no wall-clock read.
+import "std:calendar" as calendar;
+
+pub struct Instant { seconds: i64, nanoseconds: int }
+pub struct UtcDateTime {
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+    nanoseconds: int
+}
+
+pub enum TimeError { InvalidFormat, InvalidDate, InvalidTime, InvalidOffset, Range }
+
+func _minimum(): i64 { return to_i64(-719162) * to_i64(86400); }
+func _maximum(): i64 { return to_i64(2932896) * to_i64(86400) + to_i64(86399); }
+
+func _seconds_in_range(seconds: i64): bool {
+    return seconds >= _minimum() && seconds <= _maximum();
+}
+
+func _time_valid(hour: int, minute: int, second: int, nanos: int): bool {
+    return hour >= 0 && hour <= 23 &&
+        minute >= 0 && minute <= 59 &&
+        second >= 0 && second <= 59 &&
+        nanos >= 0 && nanos <= 999999999;
+}
+
+pub func from_utc(value: UtcDateTime): Result<Instant, TimeError> {
+    let date = calendar.Date { value.year, value.month, value.day };
+    if (!_time_valid(value.hour, value.minute, value.second, value.nanoseconds)) {
+        return Result<Instant, TimeError>.Err(TimeError.InvalidTime);
+    }
+    match (calendar.to_epoch_day(date)) {
+        case Result.Ok(day): {
+            let since_midnight = value.hour * 3600 + value.minute * 60 + value.second;
+            let seconds = to_i64(day) * to_i64(86400) + to_i64(since_midnight);
+            return Result<Instant, TimeError>.Ok(Instant { seconds, value.nanoseconds });
+        }
+        case Result.Err(problem): {
+            return Result<Instant, TimeError>.Err(TimeError.InvalidDate);
+        }
+    }
+}
+
+pub func to_utc(value: Instant): Result<UtcDateTime, TimeError> {
+    if (value.nanoseconds < 0 || value.nanoseconds > 999999999) {
+        return Result<UtcDateTime, TimeError>.Err(TimeError.InvalidTime);
+    }
+    if (!_seconds_in_range(value.seconds)) {
+        return Result<UtcDateTime, TimeError>.Err(TimeError.Range);
+    }
+    let day = value.seconds / to_i64(86400);
+    let offset = value.seconds % to_i64(86400);
+    // Signed integer division truncates toward zero; civil days need floor.
+    if (offset < to_i64(0)) {
+        day -= to_i64(1);
+        offset += to_i64(86400);
+    }
+    let clock = to_int(offset);
+    match (calendar.from_epoch_day(to_int(day))) {
+        case Result.Ok(date): {
+            return Result<UtcDateTime, TimeError>.Ok(UtcDateTime {
+                date.year, date.month, date.day,
+                clock / 3600, clock / 60 % 60, clock % 60, value.nanoseconds
+            });
+        }
+        case Result.Err(problem): { return Result<UtcDateTime, TimeError>.Err(TimeError.Range); }
+    }
+}
+
+func _digit(input: string, index: int): int {
+    let byte = byte_at(input, index);
+    if (byte < 48 || byte > 57) { return -1; }
+    return byte - 48;
+}
+
+func _two(input: string, index: int): int {
+    let tens = _digit(input, index);
+    let units = _digit(input, index + 1);
+    if (tens < 0 || units < 0) { return -1; }
+    return tens * 10 + units;
+}
+
+struct Offset { valid: bool, minutes: int }
+
+func _offset(input: string, start: int): Offset {
+    if (len(input) - start == 1 && byte_at(input, start) == 90) {
+        return Offset { true, 0 };
+    }
+    if (len(input) - start != 6 || byte_at(input, start + 3) != 58) {
+        return Offset { false, 0 };
+    }
+    let sign = byte_at(input, start);
+    if (sign != 43 && sign != 45) { return Offset { false, 0 }; }
+    let hour = _two(input, start + 1);
+    let minute = _two(input, start + 4);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        return Offset { false, 0 };
+    }
+    let minutes = hour * 60 + minute;
+    if (sign == 45) {
+        // RFC 3339 reserves -00:00 for an unknown local offset.
+        if (minutes == 0) { return Offset { false, 0 }; }
+        minutes = -minutes;
+    }
+    return Offset { true, minutes };
+}
+
+pub func parse_rfc3339(input: string): Result<Instant, TimeError> {
+    if (len(input) < 20 || len(input) > 35 || byte_at(input, 10) != 84 ||
+        byte_at(input, 13) != 58 || byte_at(input, 16) != 58) {
+        return Result<Instant, TimeError>.Err(TimeError.InvalidFormat);
+    }
+    let hour = _two(input, 11);
+    let minute = _two(input, 14);
+    let second = _two(input, 17);
+    if (hour < 0 || minute < 0 || second < 0) {
+        return Result<Instant, TimeError>.Err(TimeError.InvalidFormat);
+    }
+    let finish = 19;
+    let nanos = 0;
+    if (byte_at(input, finish) == 46) {
+        finish += 1;
+        let digits = 0;
+        while (finish < len(input) && _digit(input, finish) >= 0) {
+            if (digits == 9) { return Result<Instant, TimeError>.Err(TimeError.InvalidFormat); }
+            nanos = nanos * 10 + _digit(input, finish);
+            finish += 1;
+            digits += 1;
+        }
+        if (digits == 0) { return Result<Instant, TimeError>.Err(TimeError.InvalidFormat); }
+        while (digits < 9) {
+            nanos *= 10;
+            digits += 1;
+        }
+    }
+    let zone = _offset(input, finish);
+    if (!zone.valid) { return Result<Instant, TimeError>.Err(TimeError.InvalidOffset); }
+    if (!_time_valid(hour, minute, second, nanos)) {
+        return Result<Instant, TimeError>.Err(TimeError.InvalidTime);
+    }
+    match (calendar.parse_date(substr(input, 0, 10))) {
+        case Result.Ok(date): {
+            match (calendar.to_epoch_day(date)) {
+                case Result.Ok(day): {
+                    let clock = hour * 3600 + minute * 60 + second - zone.minutes * 60;
+                    let seconds = to_i64(day) * to_i64(86400) + to_i64(clock);
+                    if (!_seconds_in_range(seconds)) {
+                        return Result<Instant, TimeError>.Err(TimeError.Range);
+                    }
+                    return Result<Instant, TimeError>.Ok(Instant { seconds, nanos });
+                }
+                case Result.Err(problem): { return Result<Instant, TimeError>.Err(TimeError.InvalidDate); }
+            }
+        }
+        case Result.Err(problem): {
+            if (problem == calendar.DateError.InvalidFormat) {
+                return Result<Instant, TimeError>.Err(TimeError.InvalidFormat);
+            }
+            return Result<Instant, TimeError>.Err(TimeError.InvalidDate);
+        }
+    }
+}
+
+func _put_two(bytes: u8[], index: int, value: int) {
+    bytes[index] = to_u8(48 + value / 10);
+    bytes[index + 1] = to_u8(48 + value % 10);
+}
+
+func _format_valid(value: UtcDateTime): string {
+    let bytes = new u8[30];
+    _put_two(bytes, 0, value.year / 100);
+    _put_two(bytes, 2, value.year % 100);
+    bytes[4] = to_u8(45);
+    _put_two(bytes, 5, value.month);
+    bytes[7] = to_u8(45);
+    _put_two(bytes, 8, value.day);
+    bytes[10] = to_u8(84);
+    _put_two(bytes, 11, value.hour);
+    bytes[13] = to_u8(58);
+    _put_two(bytes, 14, value.minute);
+    bytes[16] = to_u8(58);
+    _put_two(bytes, 17, value.second);
+    let end = 19;
+    if (value.nanoseconds != 0) {
+        bytes[19] = to_u8(46);
+        let divisor = 100000000;
+        let rest = value.nanoseconds;
+        end = 20;
+        while (rest != 0) {
+            bytes[end] = to_u8(48 + rest / divisor);
+            rest = rest % divisor;
+            divisor /= 10;
+            end += 1;
+        }
+    }
+    bytes[end] = to_u8(90);
+    return string_from_bytes(bytes, end + 1);
+}
+
+pub func format_rfc3339(value: Instant): Result<string, TimeError> {
+    match (to_utc(value)) {
+        case Result.Ok(date): { return Result<string, TimeError>.Ok(_format_valid(date)); }
+        case Result.Err(problem): { return Result<string, TimeError>.Err(problem); }
+    }
+}
