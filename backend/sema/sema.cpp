@@ -464,6 +464,13 @@ private:
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
+            {"net_tcp_listen_loopback_raw", "int"},
+            {"net_tcp_local_port_raw", "int"},
+            {"net_tcp_connect_literal_raw", "int"},
+            {"net_tcp_accept_raw", "int"},
+            {"net_tcp_close_raw", "int"},
+            {"net_tcp_receive_raw", "string"},
+            {"net_tcp_send_raw", "int"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -1269,6 +1276,27 @@ std::string Checker::check_call(Call* c) {
                 error(name + "() expects one argument", c->line, c->col);
             } else if (infer(c->args[0].get()) != "i64") {
                 error(name + "() duration must be i64", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name.compare(0, 8, "net_tcp_") == 0) {
+            size_t count = 0;
+            size_t string_arg = static_cast<size_t>(-1);
+            if (name == "net_tcp_listen_loopback_raw") { count = 3; }
+            else if (name == "net_tcp_local_port_raw") { count = 1; }
+            else if (name == "net_tcp_connect_literal_raw") { count = 4; string_arg = 1; }
+            else if (name == "net_tcp_accept_raw") { count = 2; }
+            else if (name == "net_tcp_close_raw") { count = 2; }
+            else if (name == "net_tcp_receive_raw") { count = 3; }
+            else if (name == "net_tcp_send_raw") { count = 3; string_arg = 1; }
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == string_arg ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;
         }

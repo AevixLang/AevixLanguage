@@ -1232,6 +1232,13 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
+            {"net_tcp_listen_loopback_raw", "int"},
+            {"net_tcp_local_port_raw", "int"},
+            {"net_tcp_connect_literal_raw", "int"},
+            {"net_tcp_accept_raw", "int"},
+            {"net_tcp_close_raw", "int"},
+            {"net_tcp_receive_raw", "string"},
+            {"net_tcp_send_raw", "int"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -2299,6 +2306,53 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
                 llvm::FunctionType::get(builder->getVoidTy(), {pty, i32, i32, pty, pty}, false));
             builder->CreateCall(copy, {builder->CreateExtractValue(bytes, 0),
                 builder->CreateExtractValue(bytes, 1), count, out_ptr, out_len});
+            return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
+        }
+
+        if (call->callee == "net_tcp_listen_loopback_raw" ||
+            call->callee == "net_tcp_local_port_raw" ||
+            call->callee == "net_tcp_connect_literal_raw" ||
+            call->callee == "net_tcp_accept_raw" ||
+            call->callee == "net_tcp_close_raw" ||
+            call->callee == "net_tcp_receive_raw" ||
+            call->callee == "net_tcp_send_raw") {
+            auto* pty = llvm::PointerType::getUnqual(*context);
+            auto* i32 = builder->getInt32Ty();
+            auto* void_type = builder->getVoidTy();
+            std::vector<llvm::Value*> args;
+            const bool with_string = call->callee == "net_tcp_connect_literal_raw" || call->callee == "net_tcp_send_raw";
+            size_t count = 3;
+            if (call->callee == "net_tcp_connect_literal_raw") count = 4;
+            if (call->callee == "net_tcp_local_port_raw") count = 1;
+            if (call->callee == "net_tcp_close_raw" || call->callee == "net_tcp_accept_raw") count = 2;
+            if (call->args.size() != count) error("TCP runtime argument count does not match the ABI");
+            for (size_t i = 0; i < call->args.size(); ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (with_string && i == 1) {
+                    if (!is_string_slice(value->getType())) error("TCP runtime requires a byte string");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("TCP runtime requires int arguments");
+                    args.push_back(value);
+                }
+            }
+            const bool receive = call->callee == "net_tcp_receive_raw";
+            llvm::Value* out_ptr = nullptr;
+            llvm::Value* out_len = nullptr;
+            if (receive) {
+                out_ptr = create_alloca(pty, nullptr, "net.read.ptr");
+                out_len = create_alloca(i32, nullptr, "net.read.len");
+                args.push_back(out_ptr);
+                args.push_back(out_len);
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(receive ? void_type : i32, signature, false));
+            auto* native_result = builder->CreateCall(callee, args);
+            if (!receive) return native_result;
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 

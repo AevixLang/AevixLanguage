@@ -1,0 +1,75 @@
+// Bounded synchronous TCP on supported POSIX hosts. Loopback-only listen,
+// numeric-address connect. Tokens belong to their synchronous owner.
+pub enum Family { IPv4, IPv6 }
+pub enum NetError { InvalidArgument, TimedOut, Io, Capacity, Unsupported }
+pub struct Listener { token: int }
+pub struct Connection { token: int }
+pub enum ReceiveOutcome { Data(string), End, Failed(NetError) }
+
+func _family(family: Family): int {
+    if (family == Family.IPv4) { return 4; }
+    return 6;
+}
+
+func _error(code: int): NetError {
+    return match (code) {
+        case -1 => NetError.InvalidArgument,
+        case -2 => NetError.TimedOut,
+        case -4 => NetError.Capacity,
+        case -5 => NetError.Unsupported,
+        default => NetError.Io
+    };
+}
+
+pub func listen_loopback(family: Family, port: int, backlog: int): Result<Listener, NetError> {
+    let token = net_tcp_listen_loopback_raw(_family(family), port, backlog);
+    if (token > 0) { return Result<Listener, NetError>.Ok(Listener { token }); }
+    return Result<Listener, NetError>.Err(_error(token));
+}
+
+pub func local_port(listener: Listener): Result<int, NetError> {
+    let port = net_tcp_local_port_raw(listener.token);
+    if (port > 0) { return Result<int, NetError>.Ok(port); }
+    return Result<int, NetError>.Err(_error(port));
+}
+
+pub func connect_literal(family: Family, host: string, port: int, timeout_ms: int): Result<Connection, NetError> {
+    let token = net_tcp_connect_literal_raw(_family(family), host, port, timeout_ms);
+    if (token > 0) { return Result<Connection, NetError>.Ok(Connection { token }); }
+    return Result<Connection, NetError>.Err(_error(token));
+}
+
+pub func accept(listener: Listener, timeout_ms: int): Result<Connection, NetError> {
+    let token = net_tcp_accept_raw(listener.token, timeout_ms);
+    if (token > 0) { return Result<Connection, NetError>.Ok(Connection { token }); }
+    return Result<Connection, NetError>.Err(_error(token));
+}
+
+pub func close_listener(listener: Listener): Result<bool, NetError> {
+    let status = net_tcp_close_raw(listener.token, 1);
+    if (status == 0) { return Result<bool, NetError>.Ok(true); }
+    return Result<bool, NetError>.Err(_error(status));
+}
+pub func close_listener_on_exit(listener: Listener) { net_tcp_close_raw(listener.token, 1); }
+
+pub func close_connection(connection: Connection): Result<bool, NetError> {
+    let status = net_tcp_close_raw(connection.token, 2);
+    if (status == 0) { return Result<bool, NetError>.Ok(true); }
+    return Result<bool, NetError>.Err(_error(status));
+}
+pub func close_connection_on_exit(connection: Connection) { net_tcp_close_raw(connection.token, 2); }
+
+pub func receive(connection: Connection, max_bytes: int, timeout_ms: int): ReceiveOutcome {
+    let data = net_tcp_receive_raw(connection.token, max_bytes, timeout_ms);
+    if (len(data) == 0) { return ReceiveOutcome.Failed(NetError.Io); }
+    let status = byte_at(data, 0);
+    if (status == 0) { return ReceiveOutcome.Data(substr(data, 1, len(data) - 1)); }
+    if (status == 1) { return ReceiveOutcome.End; }
+    return ReceiveOutcome.Failed(_error(1 - status));
+}
+
+pub func send_chunk(connection: Connection, bytes: string, timeout_ms: int): Result<int, NetError> {
+    let sent = net_tcp_send_raw(connection.token, bytes, timeout_ms);
+    if (sent > 0) { return Result<int, NetError>.Ok(sent); }
+    return Result<int, NetError>.Err(_error(sent));
+}

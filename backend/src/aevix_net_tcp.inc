@@ -1,0 +1,253 @@
+/* Generation-tagged TCP descriptors. Single synchronous owner; the same
+ * token must not be used by native threads. Binding is loopback-only in
+ * this initial interface. Connecting accepts numeric literals, not DNS. */
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { NET_INVALID = -1, NET_TIMEOUT = -2, NET_IO = -3, NET_CAPACITY = -4 };
+enum { NET_LISTENER = 1, NET_CONNECTION = 2, NET_SLOTS = 64, NET_CHUNK = 65536 };
+
+struct aevix_net_slot { unsigned serial; int kind; int fd; };
+static struct aevix_net_slot aevix_net_slots[NET_SLOTS];
+
+static struct aevix_net_slot *aevix_net_lookup(int token, int kind) {
+    if (token <= 0) return NULL;
+    unsigned encoded = (unsigned)token - 1;
+    struct aevix_net_slot *slot = &aevix_net_slots[encoded % NET_SLOTS];
+    if (!slot->kind || (kind && kind != slot->kind) || slot->serial != encoded / NET_SLOTS)
+        return NULL;
+    return slot;
+}
+
+static int aevix_net_adopt(int fd, int kind) {
+    for (unsigned i = 0; i < NET_SLOTS; ++i) {
+        struct aevix_net_slot *slot = &aevix_net_slots[i];
+        if (!slot->kind && slot->serial <= ((unsigned)INT_MAX - i - 1) / NET_SLOTS) {
+            slot->kind = kind;
+            slot->fd = fd;
+            return (int)(slot->serial * NET_SLOTS + i + 1);
+        }
+    }
+    close(fd);
+    return NET_CAPACITY;
+}
+
+static int aevix_net_configure(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    int descriptor_flags = fcntl(fd, F_GETFD);
+    if (flags < 0 || descriptor_flags < 0 ||
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        fcntl(fd, F_SETFD, descriptor_flags | FD_CLOEXEC) < 0) return -1;
+#ifdef SO_NOSIGPIPE
+    int yes = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes) < 0) return -1;
+#endif
+    return 0;
+}
+
+static int64_t aevix_net_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) return -1;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int64_t aevix_net_deadline_after(int timeout) {
+    if (timeout < 0 || timeout > 600000) return -1;
+    int64_t now = aevix_net_monotonic_ms();
+    return now < 0 || now > INT64_MAX - timeout ? -1 : now + timeout;
+}
+
+static int aevix_net_wait_until(int fd, short events, int64_t deadline) {
+    struct pollfd p = {fd, events, 0};
+    for (;;) {
+        int64_t now = aevix_net_monotonic_ms();
+        if (now < 0) return NET_IO;
+        if (now >= deadline) return NET_TIMEOUT;
+        int64_t left = deadline - now;
+        int rc = poll(&p, 1, left > INT_MAX ? INT_MAX : (int)left);
+        if (rc > 0) return p.revents & POLLNVAL ? NET_IO : 0;
+        if (rc == 0) return NET_TIMEOUT;
+        if (errno != EINTR) return NET_IO;
+    }
+}
+
+union aevix_net_address {
+    struct sockaddr sa;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+};
+
+static socklen_t aevix_net_address_for(union aevix_net_address *out, int family, const char *host, int len, int port) {
+    if (!host || len < 1 || len > 45 || port < 0 || port > 65535 ||
+        memchr(host, 0, (size_t)len)) return 0;
+    char text[46];
+    memcpy(text, host, (size_t)len);
+    text[len] = '\0';
+    memset(out, 0, sizeof *out);
+    if (family == 4) {
+#ifdef __APPLE__
+        out->v4.sin_len = sizeof out->v4;
+#endif
+        out->v4.sin_family = AF_INET;
+        out->v4.sin_port = htons((uint16_t)port);
+        return inet_pton(AF_INET, text, &out->v4.sin_addr) == 1 ? sizeof out->v4 : 0;
+    }
+    if (family == 6) {
+#ifdef __APPLE__
+        out->v6.sin6_len = sizeof out->v6;
+#endif
+        out->v6.sin6_family = AF_INET6;
+        out->v6.sin6_port = htons((uint16_t)port);
+        return inet_pton(AF_INET6, text, &out->v6.sin6_addr) == 1 ? sizeof out->v6 : 0;
+    }
+    return 0;
+}
+
+int __aevix_net_tcp_close_raw(int token, int kind) {
+    if (kind != NET_LISTENER && kind != NET_CONNECTION) return NET_INVALID;
+    struct aevix_net_slot *slot = aevix_net_lookup(token, kind);
+    if (!slot) return NET_INVALID;
+    int fd = slot->fd;
+    slot->kind = 0;
+    slot->serial += 1;
+    return close(fd) < 0 ? NET_IO : 0;
+}
+
+int __aevix_net_tcp_listen_loopback_raw(int family, int port, int backlog) {
+    union aevix_net_address addr;
+    const char *ip = family == 4 ? "127.0.0.1" : "::1";
+    socklen_t len = aevix_net_address_for(&addr, family, ip, (int)strlen(ip), port);
+    if (!len || backlog < 1 || backlog > NET_SLOTS) return NET_INVALID;
+    int fd = socket(addr.sa.sa_family, SOCK_STREAM, 0);
+    if (fd < 0) return NET_IO;
+    if (aevix_net_configure(fd) < 0 || bind(fd, &addr.sa, len) < 0 || listen(fd, backlog) < 0) {
+        close(fd);
+        return NET_IO;
+    }
+    return aevix_net_adopt(fd, NET_LISTENER);
+}
+
+int __aevix_net_tcp_local_port_raw(int token) {
+    struct aevix_net_slot *slot = aevix_net_lookup(token, NET_LISTENER);
+    if (!slot) return NET_INVALID;
+    union aevix_net_address addr;
+    socklen_t len = sizeof addr;
+    if (getsockname(slot->fd, &addr.sa, &len) < 0) return NET_IO;
+    if (addr.sa.sa_family == AF_INET) return ntohs(addr.v4.sin_port);
+    if (addr.sa.sa_family == AF_INET6) return ntohs(addr.v6.sin6_port);
+    return NET_IO;
+}
+
+int __aevix_net_tcp_connect_literal_raw(int family, const uint8_t *host, int len, int port, int timeout) {
+    union aevix_net_address addr;
+    socklen_t addrlen = aevix_net_address_for(&addr, family, (const char*)host, len, port);
+    int64_t deadline = aevix_net_deadline_after(timeout);
+    if (!addrlen || port == 0 || deadline < 0) return NET_INVALID;
+    int fd = socket(addr.sa.sa_family, SOCK_STREAM, 0);
+    if (fd < 0) return NET_IO;
+    if (aevix_net_configure(fd) < 0) { close(fd); return NET_IO; }
+    if (connect(fd, &addr.sa, addrlen) < 0) {
+        if (errno != EINPROGRESS && errno != EALREADY && errno != EINTR) {
+            close(fd); return NET_IO;
+        }
+        int status = aevix_net_wait_until(fd, POLLOUT, deadline);
+        if (status < 0) { close(fd); return status; }
+        int error = 0;
+        socklen_t sz = sizeof error;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &sz) < 0 || error) {
+            close(fd); return NET_IO;
+        }
+    }
+    return aevix_net_adopt(fd, NET_CONNECTION);
+}
+
+int __aevix_net_tcp_accept_raw(int token, int timeout) {
+    struct aevix_net_slot *listener = aevix_net_lookup(token, NET_LISTENER);
+    int64_t deadline = aevix_net_deadline_after(timeout);
+    if (!listener || deadline < 0) return NET_INVALID;
+    for (;;) {
+        int fd = accept(listener->fd, NULL, NULL);
+        if (fd >= 0) {
+            if (aevix_net_configure(fd) < 0) { close(fd); return NET_IO; }
+            return aevix_net_adopt(fd, NET_CONNECTION);
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return NET_IO;
+        int status = aevix_net_wait_until(listener->fd, POLLIN, deadline);
+        if (status < 0) return status;
+    }
+}
+
+static int aevix_net_transfer(int token, void *target, const void *input, int len, int timeout) {
+    struct aevix_net_slot *slot = aevix_net_lookup(token, NET_CONNECTION);
+    int64_t deadline = aevix_net_deadline_after(timeout);
+    if (!slot || (!target && !input) || len <= 0 || len > NET_CHUNK || deadline < 0) return NET_INVALID;
+    for (;;) {
+        ssize_t n;
+        if (target) {
+            n = recv(slot->fd, target, (size_t)len, 0);
+        } else {
+#ifdef MSG_NOSIGNAL
+            n = send(slot->fd, input, (size_t)len, MSG_NOSIGNAL);
+#else
+            n = send(slot->fd, input, (size_t)len, 0);
+#endif
+        }
+        if (n >= 0) return (int)n;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return NET_IO;
+        int status = aevix_net_wait_until(slot->fd, target ? POLLIN : POLLOUT, deadline);
+        if (status < 0) return status;
+    }
+}
+
+static int aevix_net_read_chunk(int token, void *buffer, int len, int timeout) {
+    return aevix_net_transfer(token, buffer, NULL, len, timeout);
+}
+int __aevix_net_tcp_send_raw(int token, const uint8_t *buffer, int len, int timeout) {
+    return aevix_net_transfer(token, NULL, buffer, len, timeout);
+}
+
+#else
+int __aevix_net_tcp_listen_loopback_raw(int family, int port, int backlog) {
+    (void)family; (void)port; (void)backlog; return -5;
+}
+int __aevix_net_tcp_local_port_raw(int token) { (void)token; return -5; }
+int __aevix_net_tcp_connect_literal_raw(int family, const uint8_t *host, int len, int port, int timeout) {
+    (void)family; (void)host; (void)len; (void)port; (void)timeout; return -5;
+}
+int __aevix_net_tcp_accept_raw(int token, int timeout) { (void)token; (void)timeout; return -5; }
+int __aevix_net_tcp_close_raw(int token, int kind) { (void)token; (void)kind; return -5; }
+static int aevix_net_read_chunk(int token, void *buffer, int len, int timeout) {
+    (void)token; (void)buffer; (void)len; (void)timeout; return -5;
+}
+int __aevix_net_tcp_send_raw(int token, const uint8_t *buffer, int len, int timeout) {
+    (void)token; (void)buffer; (void)len; (void)timeout; return -5;
+}
+#endif
+
+/* A one-byte status followed by exact data. Data is copied to the
+ * calling arena; the socket and its generation stay outside the arena. */
+void __aevix_net_tcp_receive_raw(int token, int wanted, int timeout,
+                                uint8_t **out_ptr, int32_t *out_len) {
+    int result = -1;
+    uint8_t *chunk = NULL;
+    if (wanted > 0 && wanted <= 65536 && timeout >= 0 && timeout <= 600000) {
+        chunk = malloc((size_t)wanted);
+        result = chunk ? aevix_net_read_chunk(token, chunk, wanted, timeout) : -3;
+    }
+    int length = result > 0 ? result : 0;
+    uint8_t *blob = __aevix_alloc(length + 1);
+    blob[0] = result > 0 ? 0 : (uint8_t)(1 - result);
+    if (length) memcpy(blob + 1, chunk, (size_t)length);
+    free(chunk);
+    *out_ptr = blob;
+    *out_len = length + 1;
+}
