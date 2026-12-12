@@ -1,0 +1,10 @@
+[package]
+name = "job_policy"
+version = "0.1.0"
+entry = "main.aev"
+
+[build]
+entry = "main.aev"
+
+[test]
+files = ["tests/policy.aev"]

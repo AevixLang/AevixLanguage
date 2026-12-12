@@ -7,6 +7,7 @@
 #include "json_reader.hpp"
 #include <cstdint>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 
@@ -452,4 +453,22 @@ Program parse_json(const std::string& filename) {
     }
 
     return program;
+}
+
+std::vector<std::string> require_ast_sources(const std::string& filename, std::size_t count) {
+    std::ifstream file(filename + ".sources.json");
+    if (!file) throw std::runtime_error("source debugging requires a frontend source map");
+    try {
+        const auto data = json::parse(file);
+        if (!data.is_object() || data.value("version", 0) != 1 ||
+            !data.contains("sources") || !data["sources"].is_array() ||
+            data["sources"].size() != count) throw std::runtime_error("invalid frontend source map");
+        auto sources = data["sources"].get<std::vector<std::string>>();
+        for (const auto& source : sources)
+            if (!std::filesystem::path(source).is_absolute())
+                throw std::runtime_error("frontend debug source paths must be absolute");
+        return sources;
+    } catch (const json::exception&) {
+        throw std::runtime_error("invalid frontend source map");
+    }
 }

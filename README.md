@@ -40,7 +40,7 @@ Aevix aims to push beyond existing languages by combining:
   how to reproduce correctness and performance checks.
 
 ### Known boundaries
-- Collections are monomorphic (`int`/`string` variants); general-purpose generics are not supported.
+- Standard collections support concrete generic elements. Generic functions can infer unambiguous types from their arguments; explicit type arguments remain available.
 - Remote packages come from git tags and HTTP registries; installs verify checksums.
 - Functions are top-level only (no closures). This is a deliberate language rule.
 
@@ -89,7 +89,7 @@ main.aev ──► [frontend: C++] ──► ast.json (schema v9)
 
 ## Install and build with Aevix
 
-Install [Aevix 0.16.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.16.0)
+Install [Aevix 0.17.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.17.0)
 on macOS ARM64 or Ubuntu 24.04 x86-64 without sudo. The command checks the
 pinned release's launcher checksum; the launcher then verifies signed
 components and only downloads LLVM when the compatible component is missing.
@@ -97,7 +97,7 @@ components and only downloads LLVM when the compatible component is missing.
 ```sh
 (
   set -e
-  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.16.0
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.17.0
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"
@@ -278,7 +278,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 - `func` declarations are allowed only at the top level of a file.
 - `import` is top-level only. Without `as`, imported declarations merge globally; `import "mod" as mod;` scopes them behind the alias (`mod.fn()`, `mod.Type`, `mod.Color.red`).
 - Package imports (`name:module`) resolve against a project `aevix.lock` authored by `aevix-pm`. Local `path`, remote `git` and HTTP registry dependencies are supported.
-- Collections are monomorphic (`int`/`string` variants); general-purpose generics are not supported.
+- Standard collections support concrete generic elements. Generic functions can infer unambiguous types from their arguments; explicit type arguments remain available.
 - The arena grows on demand. An epoch restores the saved allocation point and releases mappings opened after it.
 - `hot` accelerates loops (cache-line aligned slots, vectorize/unroll
   metadata consumed by the pipeline's `opt -O2` stage, allocation prefetch)

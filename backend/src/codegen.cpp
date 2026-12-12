@@ -355,12 +355,8 @@ void CodeGenerator::build_arena_runtime() {
     // @llvm.prefetch(ptr, rw, locality, cache_type) — used inside hot regions
     // to bring array data into L1 before the loop body reads it.
     // rw=0 (read), locality=3 (L1), cache_type=1 (data cache).
-    auto prefetch_ft = llvm::FunctionType::get(
-        llvm::Type::getVoidTy(*context),
-        {ptr_ty, builder->getInt32Ty(), builder->getInt32Ty(), builder->getInt32Ty()},
-        false);
-    prefetch_func = llvm::Function::Create(prefetch_ft, llvm::Function::ExternalLinkage,
-                                           "llvm.prefetch", module.get());
+    prefetch_func = llvm::Intrinsic::getOrInsertDeclaration(
+        module.get(), llvm::Intrinsic::prefetch, {ptr_ty});
 }
 
 /**
@@ -866,14 +862,19 @@ void CodeGenerator::register_enum(const EnumDecl& ed) {
         PayloadLayout layout;
         layout.types = ed.payload_types;
         std::vector<llvm::Type*> fields{builder->getInt32Ty()};
-        for (const auto& type : layout.types) {
+        for (std::size_t i = 0; i < layout.types.size(); ++i) {
+            const auto& type = layout.types[i];
             layout.slots.push_back(type.empty() ? 0u : static_cast<unsigned>(fields.size()));
             if (!type.empty()) {
                 const auto base = base_type_of(type);
                 const bool primitive = is_numeric_type_name(base) || base == "bool" || base == "string";
                 const bool primitive_shape = type == base || type == base + "[]";
                 const bool unit_enum = type != ed.name && is_enum(type) && !payload_layouts_.count(type);
-                if (!(primitive && primitive_shape) && !unit_enum && !plain_payload_records_.count(type))
+                const bool optional_success = i == 0 &&
+                    aevix_builtin_sum::is_kind(ed.name, "Result") &&
+                    aevix_builtin_sum::is_kind(type, "Option") && payload_layouts_.count(type);
+                if (!(primitive && primitive_shape) && !unit_enum &&
+                    !plain_payload_records_.count(type) && !optional_success)
                     error("Unsupported enum payload type " + type);
                 auto* ir = llvm_type_from_name(type);
                 fields.push_back(ir);
@@ -1229,7 +1230,8 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
-            {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"},
+            {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
+            {"process_capture_raw", "string"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -2300,6 +2302,30 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 
+        if (call->callee == "process_capture_raw") {
+            if (call->args.size() != 4) error("process_capture_raw() has invalid arity");
+            auto* filename = coerce_expr_to(call->args[0], "string");
+            auto* args = coerce_expr_to(call->args[1], "string[]");
+            auto* timeout = generate_expr(call->args[2]);
+            auto* limit = generate_expr(call->args[3]);
+            if (!filename || !args || !timeout || !limit) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(filename->getType()) ||
+                args->getType() != slice_type_for("string[]") ||
+                timeout->getType() != i32 || limit->getType() != i32)
+                error("process capture arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "process.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "process.result.size");
+            auto native_capture = module->getOrInsertFunction("__aevix_process_capture_blob",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(native_capture, {builder->CreateExtractValue(filename, 0),
+                builder->CreateExtractValue(filename, 1), builder->CreateExtractValue(args, 0),
+                builder->CreateExtractValue(args, 1), timeout, limit, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+
         // str_hash(s) -> int: stable FNV-1a hash for stdlib map/set keys
         if (call->callee == "str_hash" && call->args.size() == 1) {
             auto sv = generate_expr(call->args[0]);
@@ -2406,7 +2432,8 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
         }
 
         if (call->callee == "terminal_keys_open" || call->callee == "terminal_keys_close" ||
-            call->callee == "terminal_keys_read") {
+            call->callee == "terminal_keys_read" ||
+            call->callee == "terminal_keys_read_status") {
             const size_t count = call->callee == "terminal_keys_open" ? 0 :
                 (call->callee == "terminal_keys_close" ? 1 : 2);
             if (call->args.size() != count) error(call->callee + "() has invalid arity");
@@ -3484,9 +3511,12 @@ void CodeGenerator::emit_scope_exit(std::size_t kept) {
         if (!frame.actions.empty()) {
             if (restore) builder->CreateCall(epoch_end_func, {restore});
             restore = nullptr;
+            const auto before_cleanup = builder->getCurrentDebugLocation();
             for (auto call = frame.actions.rbegin(); call != frame.actions.rend(); ++call) {
+                if (debug_info_) builder->SetCurrentDebugLocation(call->location);
                 builder->CreateCall(call->function, call->args);
             }
+            if (debug_info_) builder->SetCurrentDebugLocation(before_cleanup);
         }
         if (frame.epoch_token) restore = frame.epoch_token;
     }
@@ -3501,6 +3531,7 @@ void CodeGenerator::finish_cleanup_frame() {
 }
 
 void CodeGenerator::generate_defer(const Call& call) {
+    const auto location = builder->getCurrentDebugLocation();
     // Only the arguments are evaluated now. SSA values dominate each exit
     // emitted inside this lexical frame, including exits from nested blocks.
     if (call.callee == "file_close") {
@@ -3509,7 +3540,7 @@ void CodeGenerator::generate_defer(const Call& call) {
                                                 llvm::FunctionType::get(i32, {i32}, false));
         auto* handle = coerce_expr_to(call.args.at(0), "int");
         if (!handle) error("defer file_close requires a handle");
-        cleanup_frames_.back().actions.push_back({close, {handle}});
+        cleanup_frames_.back().actions.push_back({close, {handle}, location});
         return;
     }
     auto function = functions.find(call.callee);
@@ -3523,14 +3554,24 @@ void CodeGenerator::generate_defer(const Call& call) {
     for (std::size_t i = 0; i < call.args.size(); ++i) {
         const auto& param = params->second[i];
         auto* type = function->second->getArg(i)->getType();
-        if (param.is_ref || !(type->isIntegerTy() || type->isFloatingPointTy())) {
-            error("defer parameters must be numeric or bool and passed by value");
+        bool value_type = type->isIntegerTy() || type->isFloatingPointTy();
+        if (const auto record = struct_types.find(param.var_type);
+                record != struct_types.end() && type == record->second) {
+            const auto* shape = record->second;
+            value_type = shape->getNumElements() != 0 && shape->getNumElements() <= 8 &&
+                std::all_of(shape->element_begin(), shape->element_end(), [](auto* field) {
+                    return field->isIntegerTy() || field->isFloatingPointTy();
+                });
+        }
+        if (param.is_ref || !value_type) {
+            error("defer parameters must be numeric or bool and passed by value, "
+                  "or flat records of up to eight such fields passed by value");
         }
         auto* arg = coerce_expr_to(call.args[i], param.var_type);
         if (!arg || arg->getType() != type) error("invalid defer argument");
         captured.push_back(arg);
     }
-    cleanup_frames_.back().actions.push_back({function->second, std::move(captured)});
+    cleanup_frames_.back().actions.push_back({function->second, std::move(captured), location});
 }
 
 void CodeGenerator::generate_epoch(const Epoch& ep) {
@@ -3804,10 +3845,21 @@ void CodeGenerator::emit_print_struct_inline(llvm::Value* val, const std::string
 void CodeGenerator::generate_block(const std::shared_ptr<Block>& block) {
     if (!block) return;
     push_scope();
+    auto* previous_scope = debug_scope_;
+    const auto previous_depth = debug_scope_depth_;
+    if (debug_info_ && debug_scope_ && !block->body.empty()) {
+        const auto& first = block->body.front();
+        debug_scope_ = debug_info_->createLexicalBlock(debug_scope_, debug_file(debug_source_),
+                                                       std::max(first->line, 1),
+                                                       std::max(first->col, 0));
+        debug_scope_depth_ = named_values.size();
+    }
     cleanup_frames_.emplace_back();
     for (const auto& stmt : block->body) generate_stmt(stmt);
     finish_cleanup_frame();
     pop_scope();
+    debug_scope_ = previous_scope;
+    debug_scope_depth_ = previous_depth;
 }
 
 llvm::Value* CodeGenerator::payload_value(const std::string& nominal, int tag,
@@ -4457,7 +4509,9 @@ void CodeGenerator::generate_func_body(const FuncDecl& fd, llvm::Function* func,
             function_may_escape_ = true;
 
     auto arg_it = func->arg_begin();
+    unsigned debug_parameter = 0;
     for (auto& p : fd.params) {
+        ++debug_parameter;
         std::string pbase;
         int parr = -1;
         parse_type(p.var_type, pbase, parr);
@@ -4492,6 +4546,7 @@ void CodeGenerator::generate_func_body(const FuncDecl& fd, llvm::Function* func,
             auto alloca = create_alloca(pt, nullptr, p.name);
             builder->CreateStore(&arg, alloca);
             define_var(p.name, alloca, pt, p.var_type);
+            if (debug_info_) debug_variable(p.name, p.var_type, alloca, debug_parameter);
         }
     }
 
@@ -4520,8 +4575,13 @@ void CodeGenerator::generate_stmt(const std::shared_ptr<Stmt>& stmt) {
         current_line = stmt->line;
         current_col = stmt->col;
     }
+    const auto previous_debug_location = builder->getCurrentDebugLocation();
+    if (debug_info_) debug_statement(*stmt);
     switch (stmt->kind) {
-        case Stmt::Kind::Let:      generate_let(stmt->let); break;
+        case Stmt::Kind::Let:
+            generate_let(stmt->let);
+            if (debug_info_) debug_local(stmt->let.name);
+            break;
         case Stmt::Kind::Hot:      generate_hot(stmt->hot); break;
         case Stmt::Kind::Epoch:    generate_epoch(stmt->epoch); break;
         case Stmt::Kind::Print:    generate_print(stmt->print); break;
@@ -4540,6 +4600,7 @@ void CodeGenerator::generate_stmt(const std::shared_ptr<Stmt>& stmt) {
         case Stmt::Kind::Break:    generate_break(stmt->break_stmt); break;
         case Stmt::Kind::Continue: generate_continue(stmt->continue_stmt); break;
     }
+    if (debug_info_) builder->SetCurrentDebugLocation(previous_debug_location);
 }
 
 bool CodeGenerator::block_has_terminator(llvm::BasicBlock* bb) {
@@ -4573,12 +4634,26 @@ void CodeGenerator::finalize() {
     if (cur && !cur->getTerminatorOrNull()) {
         builder->CreateRet(builder->getInt32(0));
     }
-    llvm::verifyFunction(*main_func, &llvm::errs());
+    if (debug_info_) {
+        debug_info_->finalize();
+        if (llvm::verifyModule(*module, &llvm::errs()))
+            throw std::runtime_error("invalid LLVM module while emitting source debug information");
+    } else {
+        llvm::verifyFunction(*main_func, &llvm::errs());
+    }
     module->print(llvm::outs(), nullptr);
 }
 
 void CodeGenerator::generate_program(const Program& program,
                                      const aevix::NativeSignatures& native) {
+    if (debug_info_) {
+        for (std::size_t i = 0; i < program.body.size(); ++i) {
+            const auto& stmt = program.body[i];
+            if (stmt->kind == Stmt::Kind::StructDecl && stmt->struct_decl)
+                debug_record_sites_.emplace(stmt->struct_decl->name,
+                    std::make_pair(debug_sources_.at(i), std::max(stmt->line, 1)));
+        }
+    }
     // Build layouts in dependency order: unit enums, records with only
     // scalar and unit-enum fields, tagged enums, then other records.
     auto tagged_enum = [](const EnumDecl& decl) {
@@ -4601,6 +4676,11 @@ void CodeGenerator::generate_program(const Program& program,
             register_struct(structure);
             plain_payload_records_.insert(structure.name);
         }
+    }
+    for (const auto& stmt : program.body) {
+        if (stmt->kind == Stmt::Kind::EnumDecl && stmt->enum_decl && tagged_enum(*stmt->enum_decl) &&
+            aevix_builtin_sum::is_kind(stmt->enum_decl->name, "Option"))
+            register_enum(*stmt->enum_decl);
     }
     for (const auto& stmt : program.body) {
         if (stmt->kind == Stmt::Kind::EnumDecl && stmt->enum_decl && tagged_enum(*stmt->enum_decl))
@@ -4634,11 +4714,14 @@ void CodeGenerator::generate_program(const Program& program,
         native_functions_.insert(name);
     }
     builder->SetInsertPoint(main_entry_block);
+    if (debug_info_) debug_function(main_func, current_file, 1);
     // Persist argc/argv for argc()/arg() anywhere in the program.
     builder->CreateStore(main_func->getArg(0), argc_global);
     builder->CreateStore(main_func->getArg(1), argv_global);
     cleanup_frames_.emplace_back();
-    for (const auto& stmt : program.body) {
+    for (std::size_t i = 0; i < program.body.size(); ++i) {
+        const auto& stmt = program.body[i];
+        if (debug_info_) debug_source_ = debug_sources_.at(i);
         if (stmt->kind != Stmt::Kind::FuncDecl && stmt->kind != Stmt::Kind::StructDecl) generate_stmt(stmt);
     }
     finish_cleanup_frame();
@@ -4654,8 +4737,14 @@ void CodeGenerator::generate_program(const Program& program,
     // in named_values, so a body may read and write globals declared anywhere
     // at file scope. Generating them before the top-level statements would
     // leave the globals unregistered and fail on "unknown variable".
-    for (const auto& stmt : program.body) {
-        if (stmt->kind == Stmt::Kind::FuncDecl && stmt->func_decl) generate_func_decl(*stmt->func_decl);
+    for (std::size_t i = 0; i < program.body.size(); ++i) {
+        const auto& stmt = program.body[i];
+        if (stmt->kind != Stmt::Kind::FuncDecl || !stmt->func_decl) continue;
+        if (debug_info_) {
+            debug_source_ = debug_sources_.at(i);
+            debug_function(functions.at(stmt->func_decl->name), debug_source_, std::max(stmt->line, 1));
+        }
+        generate_func_decl(*stmt->func_decl);
     }
     // Both arms of every ordinary function have now been lowered/diagnosed.
     // These are pure scalar bodies without any calls, so emission cannot

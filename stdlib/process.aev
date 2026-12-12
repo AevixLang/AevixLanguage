@@ -1,0 +1,41 @@
+// std:process — bounded synchronous child execution without a shell.
+pub enum ProcessState {
+    Exited, Signaled, TimedOut, OutputLimit, InvalidArgument, SpawnFailed, Io, Unsupported
+}
+
+pub struct ProcessOutput {
+    state: ProcessState,
+    detail: int,
+    stdout: string,
+    stderr: string
+}
+
+func _process_decode_word(blob: string, start: int): int {
+    return byte_at(blob, start) + byte_at(blob, start + 1) * 256
+           + byte_at(blob, start + 2) * 65536 + byte_at(blob, start + 3) * 16777216;
+}
+
+pub func run(executable: string, arguments: string[], timeout_ms: int, max_bytes_per_stream: int): ProcessOutput {
+    let blob = process_capture_raw(executable, arguments, timeout_ms, max_bytes_per_stream);
+    if (len(blob) < 16) { return ProcessOutput { ProcessState.Io, 0, "", "" }; }
+    let status = _process_decode_word(blob, 0);
+    let detail = _process_decode_word(blob, 4);
+    let stdout_size = _process_decode_word(blob, 8);
+    let stderr_size = _process_decode_word(blob, 12);
+    if (stdout_size < 0 || stderr_size < 0 ||
+        stdout_size > len(blob) - 16 || stderr_size != len(blob) - 16 - stdout_size) {
+        return ProcessOutput { ProcessState.Io, 0, "", "" };
+    }
+    let state = match (status) {
+        case 0 => ProcessState.Exited,
+        case 1 => ProcessState.Signaled,
+        case 2 => ProcessState.TimedOut,
+        case 3 => ProcessState.OutputLimit,
+        case 4 => ProcessState.InvalidArgument,
+        case 5 => ProcessState.SpawnFailed,
+        case 7 => ProcessState.Unsupported,
+        default => ProcessState.Io
+    };
+    return ProcessOutput { state, detail, substr(blob, 16, stdout_size),
+                           substr(blob, 16 + stdout_size, stderr_size) };
+}

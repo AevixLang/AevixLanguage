@@ -1,0 +1,93 @@
+import "std:io" as io;
+import "std:json" as json;
+
+pub struct GameState {
+    room: int,
+    hp: int,
+    enemy: int,
+    potions: int,
+    guarded: bool
+}
+
+pub enum SaveFailure { Read, Invalid, Write }
+
+pub func start(): GameState { return GameState { 1, 12, 6, 1, false }; }
+
+pub func attack(state: GameState): GameState {
+    let next = state;
+    if (next.enemy == 0 || next.hp == 0) { return next; }
+    next.enemy = max(0, next.enemy - 3);
+    if (next.enemy > 0) {
+        if (!next.guarded) { next.hp = max(0, next.hp - 2); }
+        next.guarded = false;
+    }
+    return next;
+}
+
+pub func guard(state: GameState): GameState {
+    let next = state;
+    if (next.enemy > 0 && next.hp > 0) {
+        next.guarded = true;
+    }
+    return next;
+}
+
+pub func heal(state: GameState): GameState {
+    let next = state;
+    if (next.potions > 0 && next.hp > 0 && next.hp < 12) {
+        next.potions -= 1;
+        next.hp = min(12, next.hp + 4);
+    }
+    return next;
+}
+
+pub func advance(state: GameState): GameState {
+    let next = state;
+    if (next.hp > 0 && next.enemy == 0 && next.room == 1) {
+        next.room = 2;
+        next.enemy = 9;
+        next.guarded = false;
+    }
+    return next;
+}
+
+pub func save(state: GameState, path: string): Result<bool, SaveFailure> {
+    let text = "{\"version\":1,\"room\":" + to_str(state.room)
+    + ",\"hp\":" + to_str(state.hp) + ",\"enemy\":" + to_str(state.enemy)
+    + ",\"potions\":" + to_str(state.potions)
+    + ",\"guarded\":" + json.json_bool(state.guarded) + "}\n";
+    match (io.replace_file_result(path, text)) {
+        case Result.Ok(written): { return Result<bool, SaveFailure>.Ok(written); }
+        case Result.Err(problem): { return Result<bool, SaveFailure>.Err(SaveFailure.Write); }
+    }
+}
+
+func parse(text: string): Result<GameState, SaveFailure> {
+    let root = json.json_parse(text);
+    let version = json.json_as_i64(text, json.json_field(text, root, "version"));
+    let room = json.json_as_i64(text, json.json_field(text, root, "room"));
+    let hp = json.json_as_i64(text, json.json_field(text, root, "hp"));
+    let enemy = json.json_as_i64(text, json.json_field(text, root, "enemy"));
+    let potions = json.json_as_i64(text, json.json_field(text, root, "potions"));
+    let guarded = json.json_as_bool(text, json.json_field(text, root, "guarded"));
+    if (version.error != 0 || room.error != 0 || hp.error != 0 || enemy.error != 0 ||
+        potions.error != 0 || guarded.error != 0) {
+        return Result<GameState, SaveFailure>.Err(SaveFailure.Invalid);
+    }
+    if (version.value != to_i64(1) || room.value < to_i64(1) || room.value > to_i64(2) ||
+        hp.value < to_i64(0) || hp.value > to_i64(12) || enemy.value < to_i64(0) ||
+        enemy.value > to_i64(9) || potions.value < to_i64(0) || potions.value > to_i64(1)) {
+        return Result<GameState, SaveFailure>.Err(SaveFailure.Invalid);
+    }
+    return Result<GameState, SaveFailure>.Ok(GameState {
+            to_i32(room.value), to_i32(hp.value), to_i32(enemy.value),
+            to_i32(potions.value), guarded.value
+        });
+}
+
+pub func load(path: string): Result<GameState, SaveFailure> {
+    match (io.read_file_result(path, 512)) {
+        case Result.Ok(text): { return parse(text); }
+        case Result.Err(problem): { return Result<GameState, SaveFailure>.Err(SaveFailure.Read); }
+    }
+}

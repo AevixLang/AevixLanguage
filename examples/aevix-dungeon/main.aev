@@ -1,0 +1,55 @@
+import "std:terminal" as terminal;
+import "game.aev" as game;
+
+func status(state: game.GameState) {
+    print "Room", state.room, "HP", state.hp, "Enemy", state.enemy, "Potions", state.potions;
+    if (state.hp == 0) { print "Defeated. Load a save or quit."; }
+    else if (state.room == 2 && state.enemy == 0) { print "Dungeon cleared!"; }
+    else if (state.enemy == 0) { print "Passage open. Press N or Right."; }
+}
+
+func play(keys: terminal.KeyInput, save_path: string) {
+    defer terminal.close_input_on_exit(keys);
+    let state = game.start();
+    print "Aevix Dungeon | A attack, G guard, H heal, N next, S save, L load, Q quit";
+    status(state);
+    let running = true;
+    while (running) {
+        epoch {
+            match (terminal.read_event(keys, 1000)) {
+                case terminal.KeyEvent.Byte(key): {
+                    if (key == 113 || key == 27) { running = false; }
+                    else if (key == 97) { state = game.attack(state); status(state); }
+                    else if (key == 103) { state = game.guard(state); print "Guard ready."; }
+                    else if (key == 104) { state = game.heal(state); status(state); }
+                    else if (key == 110) { state = game.advance(state); status(state); }
+                    else if (key == 115) {
+                        match (game.save(state, save_path)) {
+                            case Result.Ok(written): { if (written) { print "Saved."; } }
+                            case Result.Err(problem): { print "Save failed. Previous save unchanged."; }
+                        }
+                    }
+                    else if (key == 108) {
+                        match (game.load(save_path)) {
+                            case Result.Ok(saved): { state = saved; print "Loaded."; status(state); }
+                            case Result.Err(problem): { print "Save rejected. State unchanged."; status(state); }
+                        }
+                    }
+                }
+                case terminal.KeyEvent.Arrow(arrow): {
+                    if (arrow == terminal.ArrowKey.Right) { state = game.advance(state); status(state); }
+                }
+                case terminal.KeyEvent.End: { running = false; }
+                case terminal.KeyEvent.Failed(problem): { print "Terminal input failed."; running = false; }
+                default: {}
+            }
+        }
+    }
+}
+
+let save_path = "dungeon-save.json";
+if (argc() > 0) { save_path = arg(0); }
+match (terminal.open_input()) {
+    case Result.Ok(keys): { play(keys, save_path); }
+    case Result.Err(problem): { stderr_line("Run the dungeon in a terminal to play."); exit(2); }
+}

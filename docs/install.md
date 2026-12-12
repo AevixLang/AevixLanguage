@@ -2,14 +2,14 @@
 
 macOS ARM64 and Ubuntu 24.04 x86-64 packages are available. macOS still needs an Apple SDK and linker; this is not a notarized package. On Ubuntu some system linker tools and libc development files are required (tested with binutils, GCC and libc6-dev). The package supplies LLVM/Clang, not the OS SDK.
 
-## Aevix 0.16.0: signed component installation
+## Aevix 0.17.0: signed component installation
 
 On macOS ARM64 and Ubuntu 24.04 x86-64, use this single shell command:
 
 ```sh
 (
   set -e
-  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.16.0
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.17.0
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"
@@ -32,7 +32,7 @@ user. The launcher uses sudo only after checking the downloads. Put
 If the exact verified LLVM component is already present, the installer reuses it
 and downloads only the compiler. To install without network, download the
 matching full bundle, native installer, and signed archive metadata for your
-platform from the same [release](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.16.0).
+platform from the same [release](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.17.0).
 See [verified toolchains](toolchain-versioning.md) for installing another
 version, pinning a project, checking updates and rolling back.
 

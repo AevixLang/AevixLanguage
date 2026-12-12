@@ -66,7 +66,7 @@ def optimize(ir_text):
             os.unlink(out)
 
 
-PREFETCH_CALL = "call void @llvm.prefetch("
+PREFETCH_CALL = "call void @llvm.prefetch.p0("
 
 
 # --- runtime semantics: hot must not change results --------------------------

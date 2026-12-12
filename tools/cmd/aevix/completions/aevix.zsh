@@ -13,9 +13,11 @@ _aevix() {
     section=${words[start+2]}
     previous=${words[CURRENT-1]}
     if (( CURRENT == start )); then
-        opts=(new build run test check doctor clean bench pkg cache toolchain update completions --version)
+        opts=(new build run test check fmt workspace doctor clean bench pkg cache toolchain update completions --version)
     elif [[ $previous == --format && $cmd == check ]]; then
         opts=(json)
+    elif [[ $previous == --format && $cmd == test ]]; then
+        opts=(text json)
     elif [[ $previous == --mode && $cmd == build ]]; then
         opts=(debug release)
     elif [[ $previous == --stage && $cmd == build ]]; then
@@ -30,6 +32,9 @@ _aevix() {
             build) opts=(-o -v --mode --stage --sos --sos-report --profile-generate --profile) ;;
             check) opts=(--project --format) ;;
             run) opts=(-v --sos --) ;;
+            fmt) opts=(--check --stdin --help) ;;
+            test) opts=(--filter --timeout --format --help) ;;
+            workspace) opts=(list build test sync) ;;
         esac
     elif [[ $cmd == pkg && $action == cache ]] && (( CURRENT == start+2 )); then
         opts=(info path list clean)
@@ -45,10 +50,14 @@ _aevix() {
             build/*) opts=(-o -v --mode --stage --sos --sos-report --profile-generate --profile) ;;
             check/*) opts=(--project --format) ;;
             run/*) opts=(-v --sos --) ;;
+            fmt/*) opts=(--check --stdin --help) ;;
+            test/*) opts=(--filter --timeout --format --help) ;;
+            workspace/sync/*) opts=(--member --locked --offline) ;;
+            workspace/*) opts=(--member) ;;
         esac
     fi
     (( ${#opts} )) && compadd -- "${opts[@]}"
-    case $cmd in build|check|run)
+    case $cmd in build|check|run|fmt)
         case $previous in --format|--mode|--stage) ;; *) _files ;; esac
     esac
 }

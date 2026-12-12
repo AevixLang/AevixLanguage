@@ -58,3 +58,54 @@ func background_rgb(r: int, g: int, b: int): bool {
 func open_keys(): int { return terminal_keys_open(); }
 func read_key(handle: int, timeout_ms: int): int { return terminal_keys_read(handle, timeout_ms); }
 func close_keys(handle: int): bool { return terminal_keys_close(handle); }
+
+// Typed session handles are still validated by the runtime. Copying one
+// does not open a second reader; closing either copy invalidates both.
+struct KeyInput { token: int }
+enum KeyOpenError { NotTerminal, Busy, Io }
+enum KeyReadError { Closed, InvalidTimeout, Unsupported, Io }
+enum ArrowKey { Up, Down, Right, Left }
+enum KeyEvent {
+    Byte(int), Arrow(ArrowKey), Timeout, Interrupted, End, UnknownSequence, Failed(KeyReadError)
+}
+
+func open_input(): Result<KeyInput,KeyOpenError> {
+    let token = terminal_keys_open();
+    if (token > 0) {
+        return Result<KeyInput,KeyOpenError>.Ok(KeyInput { token });
+    }
+    let failure = match (token) {
+        case 0 => KeyOpenError.NotTerminal,
+        case -1 => KeyOpenError.Busy,
+        default => KeyOpenError.Io
+    };
+    return Result<KeyInput,KeyOpenError>.Err(failure);
+}
+
+func read_event(input: KeyInput, timeout_ms: int): KeyEvent {
+    let status = terminal_keys_read_status(input.token, timeout_ms);
+    if (status >= 0 && status <= 255) { return KeyEvent.Byte(status); }
+    return match (status) {
+        case 256 => KeyEvent.Arrow(ArrowKey.Up),
+        case 257 => KeyEvent.Arrow(ArrowKey.Down),
+        case 258 => KeyEvent.Arrow(ArrowKey.Right),
+        case 259 => KeyEvent.Arrow(ArrowKey.Left),
+        case -1 => KeyEvent.Timeout,
+        case -2 => KeyEvent.End,
+        case -4 => KeyEvent.UnknownSequence,
+        case -5 => KeyEvent.Failed(KeyReadError.Closed),
+        case -6 => KeyEvent.Failed(KeyReadError.InvalidTimeout),
+        case -7 => KeyEvent.Interrupted,
+        case -8 => KeyEvent.Failed(KeyReadError.Unsupported),
+        default => KeyEvent.Failed(KeyReadError.Io)
+    };
+}
+
+func close_input(input: KeyInput): bool {
+    return terminal_keys_close(input.token);
+}
+
+// A convenience for defer; use close_input directly to observe failure.
+func close_input_on_exit(input: KeyInput) {
+    close_input(input);
+}

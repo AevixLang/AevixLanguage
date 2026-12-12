@@ -1,0 +1,13 @@
+[package]
+name = "jobcheck"
+version = "0.1.0"
+entry = "main.aev"
+
+[dependencies]
+job_policy = { path = "../policy" }
+
+[build]
+entry = "main.aev"
+
+[test]
+files = ["tests/deadline.aev"]

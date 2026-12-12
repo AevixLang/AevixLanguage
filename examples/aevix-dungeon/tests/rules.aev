@@ -1,0 +1,10 @@
+import "../game.aev" as game;
+let base = game.start();
+let first = game.attack(base);
+assert(first.room == 1 && first.hp == 10 && first.enemy == 3);
+let secured = game.attack(game.guard(base));
+assert(secured.hp == 12 && !secured.guarded);
+let other = game.advance(game.attack(first));
+assert(other.room == 2 && other.enemy == 9 && other.hp == 10);
+let healed = game.heal(other);
+assert(healed.hp == 12 && healed.potions == 0);

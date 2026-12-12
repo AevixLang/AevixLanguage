@@ -6,6 +6,30 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-12
+
+### Added
+
+- Standard `aevix fmt` for files and projects, with a no-write `--check`
+  and a stdin mode for editors. Comments and string contents are preserved.
+- Workspace commands to list, build, test and sync multiple packages with
+  local dependency links and an exact shared toolchain pin.
+- Test discovery and filters, per-program deadlines, exact stdout and exit
+  assertions, and JSON results.
+- Source breakpoints, stepping and inspectable scalar locals and supported
+  flat record fields in debug builds, including in imported modules.
+- Typed filesystem handles and terminal input events, plus a bounded
+  `std:process` interface that takes arguments directly, without a shell.
+- Runnable Dungeon and Jobcheck projects, and an
+  [English and Russian language reference](docs/language/0.17.0/README.md).
+
+### Changed
+
+- Infer supported generic function type arguments from call arguments.
+- Support the `Result<Option<T>, E>` success shape with `?`, and capture
+  supported flat scalar records by value in `defer`.
+- Complete the formatter, workspace and test commands in Bash and Zsh.
+
 ## [0.16.0] — 2026-12-12
 
 ### Added
