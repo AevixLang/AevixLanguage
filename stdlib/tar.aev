@@ -1,6 +1,8 @@
+import "std:collections" as map;
+
 // Strict bounded reader for a simple USTAR subset. No file extraction.
 pub enum EntryKind { File, Directory, End }
-pub enum TarCode { Offset, Limit, Truncated, Format, Checksum, Path, Unsupported }
+pub enum TarCode { Offset, Limit, Truncated, Format, Checksum, Path, Unsupported, Duplicate }
 pub struct TarIssue { code: TarCode, position: int }
 pub struct Entry {
     kind: EntryKind,
@@ -119,4 +121,128 @@ pub func read_entry(input: string, offset: int, entry_limit: int): Result<Entry,
     let padded = ((size + 511) / 512) * 512;
     if (padded > n - start) { return _err(TarCode.Truncated, n); }
     return Result<Entry, TarIssue>.Ok(Entry { kind, name, start, size, start + padded });
+}
+
+// Build canonical USTAR files and directories from bounded in-memory data.
+pub struct Member { name: string, bytes: string, directory: bool }
+
+func _name_split(name: string): int {
+    let n = len(name);
+    if (n <= 100) { return 0; }
+    let i = n - 101;
+    if (i < 1) { i = 1; }
+    while (i <= 155 && i < n - 1) {
+        if (byte_at(name, i) == 47 && n - i - 1 <= 100) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+func _octal_put(out: u8[], at: int, width: int, number: int) {
+    let i = width - 2;
+    let left = number;
+    while (i >= 0) {
+        out[at + i] = to_u8(48 + left % 8);
+        left /= 8;
+        i -= 1;
+    }
+}
+
+func _copy_to(out: u8[], dst: int, bytes: string, start: int, count: int) {
+    let i = 0;
+    while (i < count) {
+        out[dst + i] = to_u8(byte_at(bytes, start + i));
+        i += 1;
+    }
+}
+
+func _path_slot(names: ref map.StringMap<int>, name: string, kind: int): TarCode {
+    let i = 0;
+    let depth = 1;
+    while (i < len(name)) {
+        if (byte_at(name, i) == 47) {
+            depth += 1;
+            if (depth > 32) { return TarCode.Limit; }
+            let prefix = substr(name, 0, i);
+            match (map.string_map_get<int>(names, prefix)) {
+                case Option.Some(existing): { if (existing == 2) { return TarCode.Path; } }
+                case Option.None: { if (!map.string_map_set<int>(ref names, prefix, 0)) { return TarCode.Limit; } }
+            }
+        }
+        i += 1;
+    }
+    match (map.string_map_get<int>(names, name)) {
+        case Option.Some(existing): {
+            if (existing != 0) { return TarCode.Duplicate; }
+            if (kind == 2) { return TarCode.Path; }
+        }
+        case Option.None: {}
+    }
+    if (!map.string_map_set<int>(ref names, name, kind)) { return TarCode.Limit; }
+    return TarCode.Offset;
+}
+
+pub func write_archive(items: Member[], output_limit: int): Result<string, TarIssue> {
+    if (output_limit < 1024 || output_limit > archive_limit() || len(items) > 4096) {
+        return Result<string, TarIssue>.Err(TarIssue { TarCode.Limit, 0 });
+    }
+    let names = map.new_string_map<int>();
+    let total = 1024;
+    let i = 0;
+    while (i < len(items)) {
+        let member = items[i];
+        let size = len(member.bytes);
+        let kind = 2;
+        if (member.directory) { kind = 1; }
+        if (!_safe_name(member.name) || _name_split(member.name) < 0 ||
+            (member.directory && size != 0)) {
+            return Result<string, TarIssue>.Err(TarIssue { TarCode.Path, i });
+        }
+        let status = _path_slot(ref names, member.name, kind);
+        if (status != TarCode.Offset) { return Result<string, TarIssue>.Err(TarIssue { status, i }); }
+        if (size > archive_limit()) { return Result<string, TarIssue>.Err(TarIssue { TarCode.Limit, i }); }
+        let blocks = ((size + 511) / 512) * 512;
+        if (512 + blocks > output_limit - total) {
+            return Result<string, TarIssue>.Err(TarIssue { TarCode.Limit, i });
+        }
+        total += 512 + blocks;
+        i += 1;
+    }
+
+    let out = new u8[total];
+    let at = 0;
+    i = 0;
+    while (i < len(items)) {
+        let item = items[i];
+        let size = len(item.bytes);
+        let split = _name_split(item.name);
+        if (split == 0) { _copy_to(out, at, item.name, 0, len(item.name)); }
+        else {
+            _copy_to(out, at, item.name, split + 1, len(item.name) - split - 1);
+            _copy_to(out, at + 345, item.name, 0, split);
+        }
+        _octal_put(out, at + 100, 8, 384);
+        if (item.directory) { _octal_put(out, at + 100, 8, 448); }
+        _octal_put(out, at + 108, 8, 0);
+        _octal_put(out, at + 116, 8, 0);
+        _octal_put(out, at + 124, 12, size);
+        _octal_put(out, at + 136, 12, 0);
+        out[at + 156] = to_u8(48);
+        if (item.directory) { out[at + 156] = to_u8(53); }
+        _copy_to(out, at + 257, "ustar", 0, 5);
+        _copy_to(out, at + 263, "00", 0, 2);
+        let sum = 0;
+        let j = 0;
+        while (j < 512) {
+            if (j >= 148 && j < 156) { sum += 32; }
+            else { sum += to_int(out[at + j]); }
+            j += 1;
+        }
+        _octal_put(out, at + 148, 7, sum);
+        out[at + 155] = to_u8(32);
+        _copy_to(out, at + 512, item.bytes, 0, size);
+        at += 512 + ((size + 511) / 512) * 512;
+        i += 1;
+    }
+    return Result<string, TarIssue>.Ok(string_from_bytes(out, total));
 }

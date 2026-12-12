@@ -1,0 +1,27 @@
+import "std:tar" as tar;
+let data = new u8[4];
+data[0] = to_u8(65); data[1] = to_u8(0); data[2] = to_u8(255); data[3] = to_u8(66);
+let payload = string_from_bytes(data, len(data));
+let items: tar.Member[] = [
+    tar.Member { "a", "", true },
+    tar.Member { "a/data.bin", payload, false },
+    tar.Member { "x/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy", "short-prefix", false }
+];
+match (tar.write_archive(items, 8192)) {
+    case Result.Ok(bytes): { assert(stdout_put(bytes)); }
+    case Result.Err(problem): { exit(11); }
+}
+let duplicates: tar.Member[] = [tar.Member { "same", "x", false }, tar.Member { "same", "y", false }];
+match (tar.write_archive(duplicates, 4096)) {
+    case Result.Err(problem): { assert(problem.code == tar.TarCode.Duplicate); }
+    default: { exit(12); }
+}
+let conflicting: tar.Member[] = [tar.Member { "path", "x", false }, tar.Member { "path/inside", "y", false }];
+match (tar.write_archive(conflicting, 4096)) {
+    case Result.Err(problem): { assert(problem.code == tar.TarCode.Path); }
+    default: { exit(13); }
+}
+match (tar.write_archive(items, 1024)) {
+    case Result.Err(problem): { assert(problem.code == tar.TarCode.Limit); }
+    default: { exit(14); }
+}

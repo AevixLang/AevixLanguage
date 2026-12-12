@@ -19,3 +19,12 @@ This is not an extraction API. When saving a member to a directory, the
 application must still enforce filesystem containment, safe treatment
 of existing symlinks, duplicate member policy and atomic publication.
 Do not treat a checked lexical path as a rooted file descriptor.
+
+## Writing USTAR
+
+`write_archive(Member[], output_limit)` emits a deterministic in-memory
+USTAR file. It writes files and directories in caller order, with
+zero modification time and numeric owner, modes 0600/0700, and a two-block
+trailer. It rejects duplicate names, file/directory conflicts and entries
+that cannot fit USTAR path fields or the selected output budget. It does
+not walk a source directory or modify the filesystem.
