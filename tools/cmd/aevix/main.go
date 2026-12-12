@@ -348,6 +348,11 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 		{"link", func() error {
 			runtimeObj := nativeComponent("runtime.o")
 			args := append([]string{objPath, runtimeObj}, linkFiles...)
+			tlsArgs, err := nativeTLSLinkArgs(optPath)
+			if err != nil {
+				return err
+			}
+			args = append(args, tlsArgs...)
 			if runtime.GOOS == "linux" {
 				args = append(args, "-pthread", "-ldl")
 			}

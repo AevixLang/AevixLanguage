@@ -1240,6 +1240,12 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
             {"net_tcp_send_raw", "int"},
+            {"tls_context_raw", "int"},
+            {"tls_context_close_raw", "int"},
+            {"tls_accept_raw", "int"},
+            {"tls_session_close_raw", "int"},
+            {"tls_receive_raw", "string"},
+            {"tls_send_raw", "int"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"archive_stage_begin_raw", "int"},
@@ -2409,6 +2415,46 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
                 builder->CreateExtractValue(bytes, 1), cap, mode, result_data, result_size});
             return make_string_slice(builder->CreateLoad(ptr, result_data),
                                      builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "tls_context_raw" || call->callee == "tls_context_close_raw" ||
+            call->callee == "tls_accept_raw" || call->callee == "tls_session_close_raw" ||
+            call->callee == "tls_receive_raw" || call->callee == "tls_send_raw") {
+            const bool context = call->callee == "tls_context_raw";
+            const bool receive = call->callee == "tls_receive_raw";
+            size_t count = 3;
+            if (context || call->callee == "tls_session_close_raw") count = 2;
+            if (call->callee == "tls_context_close_raw") count = 1;
+            if (call->args.size() != count) error("TLS runtime has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (context || (call->callee == "tls_send_raw" && i == 1)) {
+                    if (!is_string_slice(value->getType())) error("TLS runtime requires byte strings");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("TLS runtime requires int arguments");
+                    args.push_back(value);
+                }
+            }
+            llvm::Value* out_ptr = nullptr;
+            llvm::Value* out_len = nullptr;
+            if (receive) {
+                out_ptr = create_alloca(pty, nullptr, "tls.read.ptr");
+                out_len = create_alloca(i32, nullptr, "tls.read.len");
+                args.push_back(out_ptr);
+                args.push_back(out_len);
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(receive ? builder->getVoidTy() : i32, signature, false));
+            auto* result = builder->CreateCall(callee, args);
+            if (!receive) return result;
+            return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
         if (call->callee == "https_get_raw") {
             if (call->args.size() != 4) error("https_get_raw() has invalid arity");

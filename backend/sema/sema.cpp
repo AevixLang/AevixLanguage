@@ -472,6 +472,12 @@ private:
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
             {"net_tcp_send_raw", "int"},
+            {"tls_context_raw", "int"},
+            {"tls_context_close_raw", "int"},
+            {"tls_accept_raw", "int"},
+            {"tls_session_close_raw", "int"},
+            {"tls_receive_raw", "string"},
+            {"tls_send_raw", "int"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"archive_stage_begin_raw", "int"},
@@ -1332,6 +1338,23 @@ std::string Checker::check_call(Call* c) {
             for (std::size_t i = 0; i < c->args.size(); ++i) {
                 const auto type = infer(c->args[i].get());
                 if (i == 0 ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name.compare(0, 4, "tls_") == 0) {
+            const bool context = name == "tls_context_raw";
+            size_t count = 3;
+            if (context || name == "tls_session_close_raw") count = 2;
+            if (name == "tls_context_close_raw") count = 1;
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                const bool bytes = context || (name == "tls_send_raw" && i == 1);
+                if (bytes ? type != "string" : (type != "int" && type != "i32"))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

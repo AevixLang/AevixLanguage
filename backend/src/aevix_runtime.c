@@ -252,6 +252,26 @@ static int aevix_stdin_line_used;
 #include "aevix_terminal_input.inc"
 #include "aevix_process.inc"
 #include "aevix_net_tcp.inc"
+/* Ownership transfer to the optional TLS archive. The old TCP token
+ * cannot close or reuse the descriptor after a successful transfer. */
+int __aevix_net_take_for_tls(int32_t token) {
+#if defined(_WIN32)
+    (void)token;
+    return -5;
+#else
+    if (pthread_mutex_lock(&aevix_net_table_lock) != 0) return -1;
+    struct aevix_net_slot *slot = aevix_net_lookup(token, NET_CONNECTION);
+    int fd = -4;
+    if (slot) {
+        fd = slot->fd;
+        slot->kind = 0;
+        slot->serial += 1;
+    }
+    pthread_mutex_unlock(&aevix_net_table_lock);
+    return fd;
+#endif
+}
+
 #include "aevix_https.inc"
 #include "aevix_gzip.inc"
 #include "aevix_rooted_output.inc"

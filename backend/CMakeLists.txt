@@ -99,6 +99,27 @@ add_custom_command(
 )
 add_custom_target(aevix-runtime ALL DEPENDS ${RUNTIME_OBJ})
 
+
+# TLS uses an explicit OpenSSL 3 prefix verified by the distribution
+# builder. Plain source builds and old installed toolchains need no TLS.
+set(AEVIX_OPENSSL_PREFIX "" CACHE PATH "Verified static OpenSSL 3 prefix")
+if(NOT AEVIX_OPENSSL_PREFIX AND DEFINED ENV{AEVIX_OPENSSL_PREFIX})
+    set(AEVIX_OPENSSL_PREFIX "$ENV{AEVIX_OPENSSL_PREFIX}")
+endif()
+if(UNIX AND AEVIX_OPENSSL_PREFIX)
+    foreach(required include/openssl/ssl.h lib/libssl.a lib/libcrypto.a)
+        if(NOT EXISTS "${AEVIX_OPENSSL_PREFIX}/${required}")
+            message(FATAL_ERROR "Verified OpenSSL 3 prefix lacks ${required}")
+        endif()
+    endforeach()
+    add_library(aevix-tls STATIC src/aevix_tls_server.c)
+    target_include_directories(aevix-tls PRIVATE "${AEVIX_OPENSSL_PREFIX}/include")
+    set_target_properties(aevix-tls PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tls")
+    add_custom_command(TARGET aevix-tls POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${AEVIX_OPENSSL_PREFIX}/lib/libssl.a" "${CMAKE_BINARY_DIR}/tls/libssl.a"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${AEVIX_OPENSSL_PREFIX}/lib/libcrypto.a" "${CMAKE_BINARY_DIR}/tls/libcrypto.a")
+endif()
+
 llvm_map_components_to_libnames(llvm_libs core executionengine orcjit native)
 target_link_libraries(aevix-backend ${llvm_libs})
 

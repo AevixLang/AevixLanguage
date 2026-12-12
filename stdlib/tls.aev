@@ -1,0 +1,61 @@
+pub struct Server { token: int }
+pub struct Session { token: int }
+pub enum TlsIssue { Io, TimedOut, Protocol, InvalidArgument, Unavailable, Capacity }
+pub enum ReceiveOutcome { Data(string), End, Failed(TlsIssue) }
+
+func _issue(code: int): TlsIssue {
+    return match(code) {
+        case -2 => TlsIssue.TimedOut,
+        case -3 => TlsIssue.Protocol,
+        case -4 => TlsIssue.InvalidArgument,
+        case -5 => TlsIssue.Unavailable,
+        case -6 => TlsIssue.Capacity,
+        default => TlsIssue.Io
+    };
+}
+
+pub func server_open(certificate_chain: string, private_key: string): Result<Server, TlsIssue> {
+    let token = tls_context_raw(certificate_chain, private_key);
+    if (token > 0) { return Result<Server, TlsIssue>.Ok(Server { token }); }
+    return Result<Server, TlsIssue>.Err(_issue(token));
+}
+
+pub func server_close(server: Server): Result<bool, TlsIssue> {
+    let status = tls_context_close_raw(server.token);
+    if (status == 0) { return Result<bool, TlsIssue>.Ok(true); }
+    return Result<bool, TlsIssue>.Err(_issue(status));
+}
+
+pub func server_close_on_exit(server: Server) { tls_context_close_raw(server.token); }
+
+// After accepting a valid server/token/deadline, this hands ownership of
+// the TCP connection to TLS. The original TCP token is invalid thereafter,
+// even if the handshake fails.
+pub func accept_over(server: Server, tcp_token: int, timeout_ms: int): Result<Session, TlsIssue> {
+    let token = tls_accept_raw(server.token, tcp_token, timeout_ms);
+    if (token > 0) { return Result<Session, TlsIssue>.Ok(Session { token }); }
+    return Result<Session, TlsIssue>.Err(_issue(token));
+}
+
+pub func receive(session: Session, limit: int, timeout_ms: int): ReceiveOutcome {
+    let bytes = tls_receive_raw(session.token, limit, timeout_ms);
+    if (len(bytes) == 0) { return ReceiveOutcome.Failed(TlsIssue.Io); }
+    let status = byte_at(bytes, 0);
+    if (status == 0) { return ReceiveOutcome.Data(substr(bytes, 1, len(bytes) - 1)); }
+    if (status == 1) { return ReceiveOutcome.End; }
+    return ReceiveOutcome.Failed(_issue(1 - status));
+}
+
+pub func send_chunk(session: Session, data: string, timeout_ms: int): Result<int, TlsIssue> {
+    let status = tls_send_raw(session.token, data, timeout_ms);
+    if (status > 0) { return Result<int, TlsIssue>.Ok(status); }
+    return Result<int, TlsIssue>.Err(_issue(status));
+}
+
+pub func close(session: Session, timeout_ms: int): Result<bool, TlsIssue> {
+    let status = tls_session_close_raw(session.token, timeout_ms);
+    if (status == 0) { return Result<bool, TlsIssue>.Ok(true); }
+    return Result<bool, TlsIssue>.Err(_issue(status));
+}
+
+pub func discard_on_exit(session: Session) { tls_session_close_raw(session.token, 0); }
