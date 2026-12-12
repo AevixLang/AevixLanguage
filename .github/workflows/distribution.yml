@@ -110,7 +110,13 @@ jobs:
           export CMAKE_BUILD_PARALLEL_LEVEL=3
           BUILD_DIR="$RUNNER_TEMP/aevix-native-dist"
           mkdir -p "$BUILD_DIR"
+          openssl_dir="$RUNNER_TEMP/aevix-openssl"
+          bash tools/distribution/build_locked_openssl.sh "$openssl_dir"
+          IFS=$'\t' read -r AEVIX_OPENSSL_PREFIX openssl_version openssl_sha openssl_notice < "$openssl_dir/provider.tsv"
+          export AEVIX_OPENSSL_PREFIX AEVIX_TEST_TLS=1
           lock_args=(--llvm-bin "$LLVM_PREFIX/bin" --nlohmann-header "$json_header")
+          lock_args+=(--openssl-prefix "$AEVIX_OPENSSL_PREFIX"
+            --openssl-pin tools/distribution/openssl-source.lock.json --openssl-license "$openssl_notice")
           toolchain_lock="$BUILD_DIR/aevix-toolchain-$TARGET.lock.json"
           python3 tools/distribution/toolchain_lock.py "${lock_args[@]}" --capture "$toolchain_lock"
           python3 -m unittest discover -s tools/distribution -p "test_*.py"
@@ -124,7 +130,9 @@ jobs:
           [[ "$catalog_key" =~ ^[0-9a-f]{64}$ ]]
           python3 tools/distribution/build_bundle.py --llvm-prefix "$LLVM_PREFIX" --version "$VERSION" \
             --output "$BUILD_DIR/aevix-$VERSION-$TARGET.tar.gz" \
-            --split-output "$BUILD_DIR/components" --catalog-public-key "$catalog_key" "${args[@]}"
+            --split-output "$BUILD_DIR/components" --catalog-public-key "$catalog_key" \
+            --openssl-version "$openssl_version" --openssl-source-sha256 "$openssl_sha" \
+            --openssl-license "$openssl_notice" "${args[@]}"
           if [[ "$GITHUB_REF_NAME" == release/candidate || "$GITHUB_REF_NAME" == release/candidate-* ]]; then
             python3 tools/distribution/pack_official_library.py --version "$VERSION" --pm ./aevix-pm \
               --output "$BUILD_DIR/aevix-package.tar.gz"
@@ -165,6 +173,9 @@ jobs:
           sparse-checkout: |
             tools/distribution/check_installed.sh
             tools/distribution/check_components.sh
+            tools/distribution/check_tls_consumer.sh
+            frontend/tests/stdlib_tls/
+            frontend/tests/stdlib_https_service/
             tools/distribution/test_installed_object_cache.py
             examples/acceptance/test_report.py
             examples/aevix-report/
@@ -184,7 +195,7 @@ jobs:
           installer="$BUILD_DIR/aevix-install-$TARGET"
           sha=$(cut -d ' ' -f1 "$bundle.sha256")
           read -r AEVIX_SMOKE_PUBLIC_KEY AEVIX_SMOKE_SIGNATURE < "$BUILD_DIR/ci-disposable-signature.txt"
-          export AEVIX_SMOKE_PUBLIC_KEY AEVIX_SMOKE_SIGNATURE
+          export AEVIX_SMOKE_PUBLIC_KEY AEVIX_SMOKE_SIGNATURE AEVIX_EXPECT_TLS=1
           chmod +x "$installer"
           sh tools/distribution/check_installed.sh "$installer" "$bundle" "$sha" "$VERSION" "$GITHUB_WORKSPACE"
           sh tools/distribution/check_components.sh "$installer" "$BUILD_DIR/components" "$VERSION" "$TARGET" "$sha"
