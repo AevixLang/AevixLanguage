@@ -34,7 +34,9 @@ fi
 for pair in 'stdlib_tls echo.aev' 'stdlib_https_service service.aev'; do
     set -- $pair
     cp "$root/frontend/tests/$1/$2" main.aev
-    "$cli" build -o "$tmp/tls"
+    AEVIX_OBJECT_CACHE=1 "$cli" build -o "$tmp/tls"
+    AEVIX_OBJECT_CACHE=1 "$cli" build -v -o "$tmp/tls" > cache.log 2>&1 || { cat cache.log >&2; exit 1; }
+    grep -F 'object cache hit (skipped opt and llc)' cache.log
     depends ./tls > tls.deps
     if grep -iE 'lib(ssl|crypto)' tls.deps; then
         echo "TLS executable linked a host OpenSSL shared library" >&2

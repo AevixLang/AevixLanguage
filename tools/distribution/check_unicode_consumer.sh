@@ -40,7 +40,7 @@ run_launcher() {
     # Ignore all inherited AEVIX_*, loader and toolchain overrides. Only the
     # installed launcher, its bundled LLVM, and platform SDK/system tools.
     env -i PATH=/usr/bin:/bin HOME="$tmp/isolated-home" XDG_CACHE_HOME="$tmp/cache" \
-        TMPDIR="$tmp/temporary" LC_ALL=C AEVIX_OBJECT_CACHE=0 "$cli" "$@"
+        TMPDIR="$tmp/temporary" LC_ALL=C AEVIX_OBJECT_CACHE=1 "$cli" "$@"
 }
 run_cli() { run_launcher "+$version" "$@"; }
 test "$(run_launcher toolchain which "+$version")" = "$version_dir/bin/aevix"
@@ -71,10 +71,11 @@ fi
 cp -p "$archive" "$tmp/original.a"
 restore=1
 printf '\000' >> "$archive"
-if run_cli build --mode release -o "$tmp/should-not-link" > tamper.log 2>&1; then
+if run_cli build --mode release -v -o "$tmp/should-not-link" > tamper.log 2>&1; then
     echo "The compiler accepted a modified Unicode provider in the installed prefix" >&2
     exit 1
 fi
+grep -F 'object cache hit (skipped opt and llc)' tamper.log
 grep -F 'Unicode archive SHA-256 mismatch' tamper.log
 test ! -e "$tmp/should-not-link"
 

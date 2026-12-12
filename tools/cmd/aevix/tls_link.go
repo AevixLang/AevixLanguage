@@ -37,11 +37,7 @@ func needsNativeTLS(path string) (bool, error) {
 	}
 }
 
-func nativeTLSLinkArgs(ir string) ([]string, error) {
-	needed, err := needsNativeTLS(ir)
-	if err != nil {
-		return nil, fmt.Errorf("inspect the program's TLS requirement: %w", err)
-	}
+func nativeTLSLinkArgs(needed bool) ([]string, error) {
 	if !needed {
 		return nil, nil
 	}

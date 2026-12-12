@@ -60,11 +60,7 @@ func verifyUnicodeArchive(path, expected string) error {
 	return nil
 }
 
-func nativeUnicodeLinkArgs(ir string) ([]string, error) {
-	needed, err := needsNativeUnicode(ir)
-	if err != nil {
-		return nil, fmt.Errorf("inspect the program's Unicode requirement: %w", err)
-	}
+func nativeUnicodeLinkArgs(needed bool) ([]string, error) {
 	if !needed {
 		return nil, nil
 	}
