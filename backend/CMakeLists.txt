@@ -95,7 +95,7 @@ set(RUNTIME_OBJ ${CMAKE_BINARY_DIR}/runtime.o)
 add_custom_command(
     OUTPUT ${RUNTIME_OBJ}
     COMMAND ${CMAKE_C_COMPILER} -c ${CMAKE_CURRENT_SOURCE_DIR}/src/aevix_runtime.c -o ${RUNTIME_OBJ}
-    DEPENDS src/aevix_runtime.c src/aevix_terminal_input.inc src/aevix_task_pair.inc src/aevix_scalar_pool.inc src/aevix_fifo_input.inc
+    DEPENDS src/aevix_runtime.c src/aevix_terminal_input.inc src/aevix_process.inc src/aevix_task_pair.inc src/aevix_scalar_pool.inc src/aevix_fifo_input.inc
 )
 add_custom_target(aevix-runtime ALL DEPENDS ${RUNTIME_OBJ})
 
@@ -103,3 +103,12 @@ llvm_map_components_to_libnames(llvm_libs core executionengine orcjit native)
 target_link_libraries(aevix-backend ${llvm_libs})
 
 target_include_directories(aevix-backend PRIVATE include ${NLOHMANN_INCLUDE_DIR})
+
+option(AEVIX_RUNTIME_TESTS "Build native runtime unit tests" OFF)
+if(UNIX AND AEVIX_RUNTIME_TESTS)
+    enable_testing()
+    find_package(Threads REQUIRED)
+    add_executable(aevix-process-runtime-test tests/process_runtime.c src/aevix_runtime.c)
+    target_link_libraries(aevix-process-runtime-test PRIVATE Threads::Threads m)
+    add_test(NAME bounded-process-runtime COMMAND aevix-process-runtime-test)
+endif()

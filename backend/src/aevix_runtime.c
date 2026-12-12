@@ -9,6 +9,9 @@
  * Compiled to runtime.o and linked into every Aevix binary (see CMakeLists;
  * frontend tests and the Go CLI pass it to clang alongside the llc output).
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -247,6 +250,7 @@ int32_t __aevix_write_file(const uint8_t* path, const uint8_t* data, int32_t len
  * has borrowed it does not switch back to direct fd reads. */
 static int aevix_stdin_line_used;
 #include "aevix_terminal_input.inc"
+#include "aevix_process.inc"
 
 static int aevix_terminal_keys_owns_input(void) {
 #if defined(_WIN32)
