@@ -1,0 +1,102 @@
+// An explicit policy and terminal-safe, ASCII-only diagnostic records.
+pub enum Level { Trace, Debug, Info, Warn, Error }
+pub enum LogError { TooLong, StderrWrite }
+pub enum LogOutcome { Filtered, Written, Failed(LogError) }
+pub struct LogPolicy { log_minimum: Level, log_enabled: bool }
+
+pub func log_policy(minimum: Level): LogPolicy { return LogPolicy { minimum, true }; }
+pub func log_disabled(): LogPolicy { return LogPolicy { Level.Error, false }; }
+
+func _log_rank(level: Level): int {
+    return match (level) {
+        case Level.Trace => 0,
+        case Level.Debug => 1,
+        case Level.Info => 2,
+        case Level.Warn => 3,
+        case Level.Error => 4
+    };
+}
+func _log_name(level: Level): string {
+    return match (level) {
+        case Level.Trace => "TRACE",
+        case Level.Debug => "DEBUG",
+        case Level.Info => "INFO",
+        case Level.Warn => "WARN",
+        case Level.Error => "ERROR"
+    };
+}
+
+pub func log_accepts(policy: LogPolicy, level: Level): bool {
+    return policy.log_enabled && _log_rank(level) >= _log_rank(policy.log_minimum);
+}
+pub func log_limit_bytes(): int { return 4096; }
+
+func _log_write(out: u8[], start: int, value: string): int {
+    let i = 0;
+    while (i < len(value)) {
+        out[start + i] = to_u8(byte_at(value, i));
+        i += 1;
+    }
+    return start + i;
+}
+
+func _log_quoted(out: u8[], start: int, value: string): int {
+    let digits = "0123456789ABCDEF";
+    let at = start;
+    let i = 0;
+    out[at] = to_u8(34);
+    at += 1;
+    while (i < len(value)) {
+        let c = byte_at(value, i);
+        if (c == 34 || c == 92) {
+            out[at] = to_u8(92);
+            out[at + 1] = to_u8(c);
+            at += 2;
+        } else if (c == 10 || c == 13 || c == 9) {
+            out[at] = to_u8(92);
+            let escape = 110;
+            if (c == 13) { escape = 114; }
+            if (c == 9) { escape = 116; }
+            out[at + 1] = to_u8(escape);
+            at += 2;
+        } else if (c >= 32 && c <= 126) {
+            out[at] = to_u8(c);
+            at += 1;
+        } else {
+            out[at] = to_u8(92);
+            out[at + 1] = to_u8(120);
+            out[at + 2] = to_u8(byte_at(digits, c / 16));
+            out[at + 3] = to_u8(byte_at(digits, c % 16));
+            at += 4;
+        }
+        i += 1;
+    }
+    out[at] = to_u8(34);
+    return at + 1;
+}
+
+pub func log_format_line(level: Level, source: string, message: string): Result<string, LogError> {
+    let cap = log_limit_bytes();
+    if (len(source) > cap || len(message) > cap - len(source)) {
+        return Result<string, LogError>.Err(LogError.TooLong);
+    }
+    let out = new u8[22 + (len(source) + len(message)) * 4];
+    let at = _log_write(out, 0, _log_name(level));
+    at = _log_write(out, at, " source=");
+    at = _log_quoted(out, at, source);
+    at = _log_write(out, at, " msg=");
+    at = _log_quoted(out, at, message);
+    return Result<string, LogError>.Ok(string_from_bytes(out, at));
+}
+
+pub func log_stderr(policy: LogPolicy, level: Level, source: string, message: string): LogOutcome {
+    if (!log_accepts(policy, level)) { return LogOutcome.Filtered; }
+    match (log_format_line(level, source, message)) {
+        case Result.Err(problem): { return LogOutcome.Failed(problem); }
+        case Result.Ok(record): {
+            if (stderr_line(record)) { return LogOutcome.Written; }
+            return LogOutcome.Failed(LogError.StderrWrite);
+        }
+    }
+    return LogOutcome.Failed(LogError.StderrWrite);
+}
