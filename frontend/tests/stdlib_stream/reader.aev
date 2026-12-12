@@ -1,0 +1,60 @@
+import "std:stream" as stream;
+import "std:io" as io;
+func read_three(reader: ref stream.Reader) {
+    match (stream.read(ref reader, 0)) { case stream.ReadOutcome.Failed(kind): { assert(kind == stream.ReadError.InvalidArgument); } default: { exit(4); } }
+    match (stream.read(ref reader, 2)) { case stream.ReadOutcome.Data(bytes): { assert(len(bytes) == 2); assert(byte_at(bytes, 0) == 65); assert(byte_at(bytes, 1) == 0); } default: { exit(5); } }
+    match (stream.read(ref reader, 2)) { case stream.ReadOutcome.Data(bytes): { assert(bytes == "B"); } default: { exit(6); } }
+    match (stream.read(ref reader, 2)) { case stream.ReadOutcome.End: { print "end"; } default: { exit(7); } }
+}
+let raw = new u8[3];
+raw[0] = to_u8(65); raw[1] = to_u8(0); raw[2] = to_u8(66);
+let source = stream.from_memory(string_from_bytes(raw, 3));
+read_three(ref source);
+match (io.open_file_input(arg(0))) {
+    case Result.Ok(file): {
+        defer io.close_file_input_on_exit(file);
+        let reader = stream.borrow_file(file.token);
+        read_three(ref reader);
+    }
+    case Result.Err(problem): { exit(8); }
+}
+
+let invalid = stream.borrow_file(0);
+match (stream.read(ref invalid, 1)) {
+    case stream.ReadOutcome.Failed(kind): { assert(kind == stream.ReadError.InvalidArgument); }
+    default: { exit(9); }
+}
+let left = stream.from_memory("xy");
+let right = left;
+match (stream.read(ref left, 1)) {
+    case stream.ReadOutcome.Data(bytes): { assert(bytes == "x"); }
+    default: { exit(10); }
+}
+match (stream.read(ref right, stream.max_chunk() + 1)) {
+    case stream.ReadOutcome.Failed(kind): { assert(kind == stream.ReadError.InvalidArgument); }
+    default: { exit(11); }
+}
+match (stream.read(ref right, stream.max_chunk())) {
+    case stream.ReadOutcome.Data(bytes): { assert(bytes == "xy"); }
+    default: { exit(12); }
+}
+match (stream.read(ref left, 1)) {
+    case stream.ReadOutcome.Data(bytes): { assert(bytes == "y"); }
+    default: { exit(13); }
+}
+let empty = stream.from_memory("");
+match (stream.read(ref empty, 1)) {
+    case stream.ReadOutcome.End: { print "empty"; }
+    default: { exit(14); }
+}
+match (io.open_file_input(arg(0))) {
+    case Result.Ok(file): {
+        assert(io.close_file_input(file));
+        let closed = stream.borrow_file(file.token);
+        match (stream.read(ref closed, 1)) {
+            case stream.ReadOutcome.Failed(kind): { assert(kind == stream.ReadError.Io); }
+            default: { exit(15); }
+        }
+    }
+    case Result.Err(problem): { exit(16); }
+}

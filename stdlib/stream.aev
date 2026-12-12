@@ -1,0 +1,53 @@
+// A bounded, binary-safe chunk interface for memory and borrowed file input.
+// Readers never close a handle: the caller that opened it remains the owner.
+import "std:io" as io;
+
+pub enum SourceKind { Memory, File }
+pub enum ReadError { InvalidArgument, Limit, Io }
+pub enum ReadOutcome { Data(string), End, Failed(ReadError) }
+
+pub struct Reader {
+    kind: SourceKind,
+    bytes: string,
+    cursor: int,
+    token: int
+}
+
+pub func from_memory(bytes: string): Reader {
+    return Reader { SourceKind.Memory, bytes, 0, 0 };
+}
+
+pub func borrow_file(token: int): Reader {
+    return Reader { SourceKind.File, "", 0, token };
+}
+
+pub func max_chunk(): int { return 65536; }
+
+pub func read(reader: ref Reader, limit: int): ReadOutcome {
+    if (limit < 1 || limit > max_chunk()) {
+        return ReadOutcome.Failed(ReadError.InvalidArgument);
+    }
+    if (reader.kind == SourceKind.File) {
+        if (reader.token <= 0) { return ReadOutcome.Failed(ReadError.InvalidArgument); }
+        let result = io.read_file_chunk(io.InputFile { reader.token }, limit);
+        match (result) {
+            case io.ReadOutcome.Data(bytes): { return ReadOutcome.Data(bytes); }
+            case io.ReadOutcome.End: { return ReadOutcome.End; }
+            case io.ReadOutcome.Failed(kind): {
+                if (kind == io.FsKind.Limit) { return ReadOutcome.Failed(ReadError.Limit); }
+                if (kind == io.FsKind.InvalidArgument) { return ReadOutcome.Failed(ReadError.InvalidArgument); }
+                return ReadOutcome.Failed(ReadError.Io);
+            }
+        }
+        return ReadOutcome.Failed(ReadError.Io);
+    }
+    if (reader.cursor < 0 || reader.cursor > len(reader.bytes)) {
+        return ReadOutcome.Failed(ReadError.InvalidArgument);
+    }
+    if (reader.cursor == len(reader.bytes)) { return ReadOutcome.End; }
+    let count = len(reader.bytes) - reader.cursor;
+    if (count > limit) { count = limit; }
+    let part = substr(reader.bytes, reader.cursor, count);
+    reader.cursor += count;
+    return ReadOutcome.Data(part);
+}
