@@ -37,3 +37,21 @@ def test_tcp_builtin_arity_and_types(tmp_path):
     assert checked.returncode != 0
     assert b"net_tcp_close_raw() expects 2 argument(s)" in checked.stderr
     assert b"net_tcp_send_raw() received an argument of the wrong type" in checked.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX TCP")
+def test_independent_native_tcp_owners(tmp_path):
+    fixture = Path(__file__).with_name("stdlib_net") / "owners.c"
+    target = tmp_path / "tcp_owners"
+    cc = os.environ.get("CC", "cc")
+    native = ROOT / "backend" / "src"
+    build = subprocess.run(
+        [cc, "-Wall", "-Wextra", "-Werror", "-pthread", "-O2",
+         "-I", native, fixture, "-o", target],
+        capture_output=True, timeout=30,
+    )
+    assert build.returncode == 0, build.stderr.decode(errors="replace")
+    check = subprocess.run([target], capture_output=True, timeout=20)
+    assert (check.returncode, check.stdout, check.stderr) == (
+        0, b"PASS 800 loopback sessions with 8 independent socket owners\n", b"",
+    )

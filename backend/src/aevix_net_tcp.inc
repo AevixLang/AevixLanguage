@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -18,7 +19,9 @@ enum { NET_LISTENER = 1, NET_CONNECTION = 2, NET_SLOTS = 64, NET_CHUNK = 65536 }
 
 struct aevix_net_slot { unsigned serial; int kind; int fd; };
 static struct aevix_net_slot aevix_net_slots[NET_SLOTS];
+static pthread_mutex_t aevix_net_table_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* The caller holds aevix_net_table_lock. */
 static struct aevix_net_slot *aevix_net_lookup(int token, int kind) {
     if (token <= 0) return NULL;
     unsigned encoded = (unsigned)token - 1;
@@ -28,17 +31,34 @@ static struct aevix_net_slot *aevix_net_lookup(int token, int kind) {
     return slot;
 }
 
+/* The owning thread prevents close from racing I/O on the same socket.
+ * The table lock also prevents separate owners from racing slot reuse. */
+static int aevix_net_borrow_fd(int token, int kind) {
+    if (pthread_mutex_lock(&aevix_net_table_lock) != 0) return NET_IO;
+    struct aevix_net_slot *slot = aevix_net_lookup(token, kind);
+    int fd = slot ? slot->fd : NET_INVALID;
+    pthread_mutex_unlock(&aevix_net_table_lock);
+    return fd;
+}
+
 static int aevix_net_adopt(int fd, int kind) {
+    if (pthread_mutex_lock(&aevix_net_table_lock) != 0) {
+        close(fd);
+        return NET_IO;
+    }
+    int result = NET_CAPACITY;
     for (unsigned i = 0; i < NET_SLOTS; ++i) {
         struct aevix_net_slot *slot = &aevix_net_slots[i];
         if (!slot->kind && slot->serial <= ((unsigned)INT_MAX - i - 1) / NET_SLOTS) {
             slot->kind = kind;
             slot->fd = fd;
-            return (int)(slot->serial * NET_SLOTS + i + 1);
+            result = (int)(slot->serial * NET_SLOTS + i + 1);
+            break;
         }
     }
-    close(fd);
-    return NET_CAPACITY;
+    pthread_mutex_unlock(&aevix_net_table_lock);
+    if (result < 0) close(fd);
+    return result;
 }
 
 static int aevix_net_configure(int fd) {
@@ -114,11 +134,16 @@ static socklen_t aevix_net_address_for(union aevix_net_address *out, int family,
 
 int __aevix_net_tcp_close_raw(int token, int kind) {
     if (kind != NET_LISTENER && kind != NET_CONNECTION) return NET_INVALID;
+    if (pthread_mutex_lock(&aevix_net_table_lock) != 0) return NET_IO;
     struct aevix_net_slot *slot = aevix_net_lookup(token, kind);
-    if (!slot) return NET_INVALID;
-    int fd = slot->fd;
-    slot->kind = 0;
-    slot->serial += 1;
+    int fd = NET_INVALID;
+    if (slot) {
+        fd = slot->fd;
+        slot->kind = 0;
+        slot->serial += 1;
+    }
+    pthread_mutex_unlock(&aevix_net_table_lock);
+    if (fd < 0) return fd;
     return close(fd) < 0 ? NET_IO : 0;
 }
 
@@ -137,11 +162,11 @@ int __aevix_net_tcp_listen_loopback_raw(int family, int port, int backlog) {
 }
 
 int __aevix_net_tcp_local_port_raw(int token) {
-    struct aevix_net_slot *slot = aevix_net_lookup(token, NET_LISTENER);
-    if (!slot) return NET_INVALID;
+    int fd = aevix_net_borrow_fd(token, NET_LISTENER);
+    if (fd < 0) return fd;
     union aevix_net_address addr;
     socklen_t len = sizeof addr;
-    if (getsockname(slot->fd, &addr.sa, &len) < 0) return NET_IO;
+    if (getsockname(fd, &addr.sa, &len) < 0) return NET_IO;
     if (addr.sa.sa_family == AF_INET) return ntohs(addr.v4.sin_port);
     if (addr.sa.sa_family == AF_INET6) return ntohs(addr.v6.sin6_port);
     return NET_IO;
@@ -171,39 +196,41 @@ int __aevix_net_tcp_connect_literal_raw(int family, const uint8_t *host, int len
 }
 
 int __aevix_net_tcp_accept_raw(int token, int timeout) {
-    struct aevix_net_slot *listener = aevix_net_lookup(token, NET_LISTENER);
+    int listener_fd = aevix_net_borrow_fd(token, NET_LISTENER);
     int64_t deadline = aevix_net_deadline_after(timeout);
-    if (!listener || deadline < 0) return NET_INVALID;
+    if (listener_fd < 0) return listener_fd;
+    if (deadline < 0) return NET_INVALID;
     for (;;) {
-        int fd = accept(listener->fd, NULL, NULL);
+        int fd = accept(listener_fd, NULL, NULL);
         if (fd >= 0) {
             if (aevix_net_configure(fd) < 0) { close(fd); return NET_IO; }
             return aevix_net_adopt(fd, NET_CONNECTION);
         }
         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return NET_IO;
-        int status = aevix_net_wait_until(listener->fd, POLLIN, deadline);
+        int status = aevix_net_wait_until(listener_fd, POLLIN, deadline);
         if (status < 0) return status;
     }
 }
 
 static int aevix_net_transfer(int token, void *target, const void *input, int len, int timeout) {
-    struct aevix_net_slot *slot = aevix_net_lookup(token, NET_CONNECTION);
+    int fd = aevix_net_borrow_fd(token, NET_CONNECTION);
     int64_t deadline = aevix_net_deadline_after(timeout);
-    if (!slot || (!target && !input) || len <= 0 || len > NET_CHUNK || deadline < 0) return NET_INVALID;
+    if (fd < 0) return fd;
+    if ((!target && !input) || len <= 0 || len > NET_CHUNK || deadline < 0) return NET_INVALID;
     for (;;) {
         ssize_t n;
         if (target) {
-            n = recv(slot->fd, target, (size_t)len, 0);
+            n = recv(fd, target, (size_t)len, 0);
         } else {
 #ifdef MSG_NOSIGNAL
-            n = send(slot->fd, input, (size_t)len, MSG_NOSIGNAL);
+            n = send(fd, input, (size_t)len, MSG_NOSIGNAL);
 #else
-            n = send(slot->fd, input, (size_t)len, 0);
+            n = send(fd, input, (size_t)len, 0);
 #endif
         }
         if (n >= 0) return (int)n;
         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return NET_IO;
-        int status = aevix_net_wait_until(slot->fd, target ? POLLIN : POLLOUT, deadline);
+        int status = aevix_net_wait_until(fd, target ? POLLIN : POLLOUT, deadline);
         if (status < 0) return status;
     }
 }

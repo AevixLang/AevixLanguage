@@ -26,7 +26,7 @@ are not implemented here.
 - At most 64 listeners and connections combined per process.
   Handles are tokens for one synchronous owner. Copying a token does
   not create a new socket, and closing it invalidates all copies.
-  Do not share a token across threads. The returned bytes live in
-  the current allocation epoch.
+  Do not share a token across threads. Different synchronous owners
+  may use distinct handles. Returned bytes live in the current epoch.
 
 [Native IPv4 and IPv6 loopback example](../frontend/tests/stdlib_net/loopback.aev)
