@@ -21,6 +21,16 @@ test -x backend/build/aevix-backend
 test -f backend/build/runtime.o
 test -x aevix-pm
 
+# Keep assertions enabled in the C++ formatter and C runtime test targets.
+frontend_checks="$report_dir/native-frontend"
+runtime_checks="$report_dir/native-runtime"
+cmake -S frontend/cpp -B "$frontend_checks" -DCMAKE_BUILD_TYPE=Debug -DAEVIX_FRONTEND_TESTS=ON
+cmake --build "$frontend_checks" --config Debug --target aevix-frontend-source-spans-test aevix-frontend-formatter-test
+(cd "$frontend_checks" && ctest -C Debug --output-on-failure --no-tests=error)
+cmake -S backend -B "$runtime_checks" -DCMAKE_BUILD_TYPE=Debug -DAEVIX_RUNTIME_TESTS=ON
+cmake --build "$runtime_checks" --config Debug --target aevix-process-runtime-test
+(cd "$runtime_checks" && ctest -C Debug --output-on-failure --no-tests=error)
+
 ./aevix run examples/quick_start.aev | tee "$report_dir/quick-start.log"
 test "$(tail -n 1 "$report_dir/quick-start.log")" = 42
 
