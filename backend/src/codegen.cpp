@@ -3815,10 +3815,21 @@ void CodeGenerator::emit_print_struct_inline(llvm::Value* val, const std::string
 void CodeGenerator::generate_block(const std::shared_ptr<Block>& block) {
     if (!block) return;
     push_scope();
+    auto* previous_scope = debug_scope_;
+    const auto previous_depth = debug_scope_depth_;
+    if (debug_info_ && debug_scope_ && !block->body.empty()) {
+        const auto& first = block->body.front();
+        debug_scope_ = debug_info_->createLexicalBlock(debug_scope_, debug_file(debug_source_),
+                                                       std::max(first->line, 1),
+                                                       std::max(first->col, 0));
+        debug_scope_depth_ = named_values.size();
+    }
     cleanup_frames_.emplace_back();
     for (const auto& stmt : block->body) generate_stmt(stmt);
     finish_cleanup_frame();
     pop_scope();
+    debug_scope_ = previous_scope;
+    debug_scope_depth_ = previous_depth;
 }
 
 llvm::Value* CodeGenerator::payload_value(const std::string& nominal, int tag,
@@ -4468,7 +4479,9 @@ void CodeGenerator::generate_func_body(const FuncDecl& fd, llvm::Function* func,
             function_may_escape_ = true;
 
     auto arg_it = func->arg_begin();
+    unsigned debug_parameter = 0;
     for (auto& p : fd.params) {
+        ++debug_parameter;
         std::string pbase;
         int parr = -1;
         parse_type(p.var_type, pbase, parr);
@@ -4503,6 +4516,7 @@ void CodeGenerator::generate_func_body(const FuncDecl& fd, llvm::Function* func,
             auto alloca = create_alloca(pt, nullptr, p.name);
             builder->CreateStore(&arg, alloca);
             define_var(p.name, alloca, pt, p.var_type);
+            if (debug_info_) debug_variable(p.name, p.var_type, alloca, debug_parameter);
         }
     }
 
@@ -4534,7 +4548,10 @@ void CodeGenerator::generate_stmt(const std::shared_ptr<Stmt>& stmt) {
     const auto previous_debug_location = builder->getCurrentDebugLocation();
     if (debug_info_) debug_statement(*stmt);
     switch (stmt->kind) {
-        case Stmt::Kind::Let:      generate_let(stmt->let); break;
+        case Stmt::Kind::Let:
+            generate_let(stmt->let);
+            if (debug_info_) debug_local(stmt->let.name);
+            break;
         case Stmt::Kind::Hot:      generate_hot(stmt->hot); break;
         case Stmt::Kind::Epoch:    generate_epoch(stmt->epoch); break;
         case Stmt::Kind::Print:    generate_print(stmt->print); break;

@@ -198,10 +198,15 @@ private:
     std::vector<std::string> debug_sources_;
     std::string debug_source_;
     std::map<std::string, llvm::DIFile*> debug_files_;
-    std::map<std::pair<llvm::DISubprogram*, llvm::DIFile*>, llvm::DILexicalBlockFile*> debug_scopes_;
+    std::map<std::pair<llvm::DILocalScope*, llvm::DIFile*>, llvm::DILexicalBlockFile*> debug_scopes_;
+    llvm::DILocalScope* debug_scope_ = nullptr;
+    std::size_t debug_scope_depth_ = 0;
     llvm::DIFile* debug_file(const std::string& source);
     void debug_function(llvm::Function* function, const std::string& source, unsigned line);
     void debug_statement(const Stmt& statement);
+    void debug_variable(const std::string& name, const std::string& type_name,
+                        llvm::Value* storage, unsigned parameter = 0);
+    void debug_local(const std::string& name);
 
 
     void push_scope();

@@ -37,6 +37,10 @@ def test_source_debug_includes_imported_file_and_is_opt_in(tmp_path):
     assert b'DIFile(filename: "helper.aev"' in debug
     assert b'DIFile(filename: "main.aev"' in debug
     assert b"DILocation(line: 2, column: 5" in debug
+    assert b'DILocalVariable(name: "value", arg: 1' in debug
+    assert b'DILocalVariable(name: "tally"' in debug
+    assert b"DILexicalBlock(" in debug
+    assert b"DW_ATE_signed" in debug
     subprocess.run(
         [OPT, "-passes=verify", "-disable-output", "-"], input=debug, check=True, env=env
     )

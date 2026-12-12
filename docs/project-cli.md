@@ -26,7 +26,8 @@ directory. An incomplete build does not replace a previously built executable.
 `program.dSYM` beside the executable; on Linux, line tables are embedded.
 For example, open the executable with LLDB and use
 `breakpoint set --file helper.aev --line 2` to resolve a source breakpoint.
-These debug tables cover locations only, not named locals or their types.
+Debug info includes named by-value scalar parameters and supported local
+scalar variables. Aggregate values and references do not yet have source types.
 `--mode release` is the default and does not add Aevix source line tables. Debug mode cannot be combined with SOS, PGO
 or a single-stage build. Use `aevix run -- <args...>` for literal application
 arguments, and see [JSON diagnostics](cli-json-diagnostics.md) for tooling.
