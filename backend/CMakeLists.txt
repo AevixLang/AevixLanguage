@@ -100,6 +100,19 @@ add_custom_command(
 add_custom_target(aevix-runtime ALL DEPENDS ${RUNTIME_OBJ})
 add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND DEPENDS src/aevix_wallclock.inc)
 
+# Keep Unicode code/data out of ordinary program executables. The CLI supplies
+# this archive only when the program's IR references the Unicode raw ABI.
+add_library(aevix-unicode STATIC
+    src/aevix_unicode_bridge.c src/aevix_unicode_adapter.c src/aevix_utf8proc.c)
+set_target_properties(aevix-unicode PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/unicode")
+
+
 
 add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND
     DEPENDS src/aevix_entropy.c src/aevix_entropy.h src/entropy-adapter.inc)

@@ -1,0 +1,45 @@
+// Unicode 17.0.0, supplied by the release-pinned native provider.
+pub enum NormalizationForm { NFC, NFD, NFKC, NFKD }
+pub enum UnicodeError { InvalidArgument, InputTooLarge, OutputTooLarge, InvalidUtf8, NoMemory, Provider }
+pub struct UnicodeIssue { code: UnicodeError, offset: int }
+
+pub func max_input_bytes(): int { return 4096; }
+pub func max_output_bytes(): int { return 16384; }
+
+func _unicode_decode(packet: string): Result<string, UnicodeIssue> {
+    if (len(packet) < 3) {
+        return Result<string, UnicodeIssue>.Err(UnicodeIssue { code: UnicodeError.Provider, offset: -1 });
+    }
+    let status = byte_at(packet, 0);
+    if (status == 0) { return Result<string, UnicodeIssue>.Ok(substr(packet, 3, len(packet) - 3)); }
+    let offset = byte_at(packet, 1) + 256 * byte_at(packet, 2);
+    if (offset == 65535) { offset = -1; }
+    let code = match (status) {
+        case 1 => UnicodeError.InvalidArgument,
+        case 2 => UnicodeError.InputTooLarge,
+        case 3 => UnicodeError.OutputTooLarge,
+        case 4 => UnicodeError.InvalidUtf8,
+        case 6 => UnicodeError.NoMemory,
+        default => UnicodeError.Provider
+    };
+    return Result<string, UnicodeIssue>.Err(UnicodeIssue { code: code, offset: offset });
+}
+
+pub func normalize(input: string, form: NormalizationForm): Result<string, UnicodeIssue> {
+    let kind = match (form) {
+        case NormalizationForm.NFC => 0,
+        case NormalizationForm.NFD => 1,
+        case NormalizationForm.NFKC => 2,
+        case NormalizationForm.NFKD => 3
+    };
+    return _unicode_decode(unicode_transform_raw(input, kind));
+}
+
+pub func casefold(input: string): Result<string, UnicodeIssue> {
+    return _unicode_decode(unicode_transform_raw(input, 4));
+}
+
+pub func unicode_data_version(): string {
+    let packet = unicode_transform_raw("", 5);
+    return substr(packet, 3, len(packet) - 3);
+}

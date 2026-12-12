@@ -81,6 +81,7 @@ bool reserved_native_symbol(std::string_view name) {
         "fs_path_raw",
         "hash_digest_raw",
         "gzip_transform_raw",
+        "unicode_transform_raw",
         "zip_payload_raw",
         "archive_stage_begin_raw",
         "archive_stage_write_raw",

@@ -37,6 +37,9 @@ test "$("$cli" run main.aev)" = 42
 if [ "${AEVIX_EXPECT_TLS:-0}" = 1 ]; then
     sh "$source_root/tools/distribution/check_tls_consumer.sh" "$cli" "$python" "$source_root"
 fi
+if [ "${AEVIX_EXPECT_UNICODE:-0}" = 1 ]; then
+    sh "$source_root/tools/distribution/check_unicode_consumer.sh" "$prefix" "$version" "$source_root"
+fi
 "$installer" component-plan "$@" > plan.json
 "$python" -c 'import json; d=json.load(open("plan.json")); assert not d["need_llvm"]'
 "$installer" stage-components "$@" --core "$core"

@@ -1,0 +1,13 @@
+{
+  "archive_sha256": "abfed50b6d4da51345713661370290f4f4747263ee73dc90356299dfc7990c78",
+  "archive_url": "https://codeload.github.com/JuliaStrings/utf8proc/tar.gz/refs/tags/v2.11.3",
+  "files": {
+    "LICENSE.md": "3b510150d34f248a221bb88e1d811238d6c6c18b51231822c42974c39bb07256",
+    "utf8proc.c": "edf80118fd34796bcabef4567cc684adebc7058f2afe8cfdc11b7a78e383ed84",
+    "utf8proc.h": "a4e498b7392c383cf3b22e662da21e0b48f1264806235d87b5d8bd166232f658",
+    "utf8proc_data.c": "950e549dbfc853c4304425f3af1875e72fa9fc9697c273c763400c2da4e380a7"
+  },
+  "provider": "utf8proc",
+  "provider_version": "2.11.3",
+  "unicode_version": "17.0.0"
+}

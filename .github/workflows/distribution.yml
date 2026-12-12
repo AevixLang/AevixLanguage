@@ -174,6 +174,8 @@ jobs:
             tools/distribution/check_installed.sh
             tools/distribution/check_components.sh
             tools/distribution/check_tls_consumer.sh
+            tools/distribution/check_unicode_consumer.sh
+            frontend/tests/stdlib_unicode/main.aev
             frontend/tests/stdlib_tls/
             frontend/tests/stdlib_https_service/
             tools/distribution/test_installed_object_cache.py
@@ -195,7 +197,7 @@ jobs:
           installer="$BUILD_DIR/aevix-install-$TARGET"
           sha=$(cut -d ' ' -f1 "$bundle.sha256")
           read -r AEVIX_SMOKE_PUBLIC_KEY AEVIX_SMOKE_SIGNATURE < "$BUILD_DIR/ci-disposable-signature.txt"
-          export AEVIX_SMOKE_PUBLIC_KEY AEVIX_SMOKE_SIGNATURE AEVIX_EXPECT_TLS=1
+          export AEVIX_SMOKE_PUBLIC_KEY AEVIX_SMOKE_SIGNATURE AEVIX_EXPECT_TLS=1 AEVIX_EXPECT_UNICODE=1
           chmod +x "$installer"
           sh tools/distribution/check_installed.sh "$installer" "$bundle" "$sha" "$VERSION" "$GITHUB_WORKSPACE"
           sh tools/distribution/check_components.sh "$installer" "$BUILD_DIR/components" "$VERSION" "$TARGET" "$sha"

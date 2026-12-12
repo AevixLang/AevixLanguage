@@ -490,6 +490,7 @@ private:
             {"fs_path_raw", "string"},
             {"hash_digest_raw", "string"},
             {"gzip_transform_raw", "string"},
+            {"unicode_transform_raw", "string"},
             {"zip_payload_raw", "string"},
             {"archive_stage_begin_raw", "int"},
             {"archive_stage_write_raw", "int"},
@@ -1379,6 +1380,16 @@ std::string Checker::check_call(Call* c) {
                 if (i == 0 ? (type != "int" && type != "i32") : type != "string")
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
+            return bi->second;
+        }
+        if (name == "unicode_transform_raw") {
+            if (c->args.size() != 2) {
+                error(name + "() expects bytes and an operation", c->line, c->col);
+                return bi->second;
+            }
+            const auto type = infer(c->args[1].get());
+            if (infer(c->args[0].get()) != "string" || (type != "int" && type != "i32"))
+                error(name + "() expects (string, int)", c->line, c->col);
             return bi->second;
         }
         if (name == "gzip_transform_raw") {

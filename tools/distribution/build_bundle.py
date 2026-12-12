@@ -194,6 +194,39 @@ def stage_tls_provider(source, stage, version, upstream_sha256, license_path):
 LLVM_COMPONENT_PATHS = ("libexec/aevix/lib", "libexec/aevix/llvm")
 
 
+UNICODE_ARCHIVE = Path("libexec/aevix/unicode/libaevix-unicode.a")
+UNICODE_NOTICE = Path("share/aevix/licenses/utf8proc-and-Unicode.txt")
+UNICODE_PROVENANCE = Path("share/aevix/licenses/utf8proc-provenance.json")
+UNICODE_FILES = ("utf8proc.c", "utf8proc.h", "utf8proc_data.c", "LICENSE.md")
+
+
+def stage_unicode_provider(vendor, archive, stage):
+    """Validate exact pinned Unicode source/documentation and stage static core input."""
+    metadata = json.loads((vendor / "provenance.json").read_text())
+    if (metadata["provider"], metadata["provider_version"], metadata["unicode_version"],
+            metadata["archive_sha256"]) != ("utf8proc", "2.11.3", "17.0.0",
+            "abfed50b6d4da51345713661370290f4f4747263ee73dc90356299dfc7990c78"):
+        raise ValueError("unexpected vendored Unicode version or provenance")
+    if set(metadata["files"]) != set(UNICODE_FILES):
+        raise ValueError("vendored Unicode inventory is incomplete")
+    for name in UNICODE_FILES:
+        if digest(vendor / name) != metadata["files"][name]:
+            raise ValueError(f"vendored Unicode provider SHA-256 mismatch: {name}")
+    try:
+        tls_input(archive, 4 << 20, archive=True)
+    except ValueError as exc:
+        raise ValueError(f"invalid Unicode provider archive: {exc}") from exc
+    inventory = {UNICODE_ARCHIVE: archive, UNICODE_NOTICE: vendor / "LICENSE.md",
+                 UNICODE_PROVENANCE: vendor / "provenance.json"}
+    for destination, source in inventory.items():
+        copy(source, stage / destination)
+        (stage / destination).chmod(0o644)
+    return {
+        **{key: metadata[key] for key in ("provider", "provider_version", "unicode_version", "archive_sha256")},
+        "files": {p.as_posix(): digest(stage / p) for p in inventory},
+    }
+
+
 def write_archive(archive, paths, choose=normalize):
     with archive.open("xb") as f, gzip.GzipFile(
         fileobj=f, mode="wb", filename="", mtime=0, compresslevel=6
@@ -362,6 +395,12 @@ def main():
             p.error(str(exc))
         if tls is not None:
             install_metadata["tls"] = tls
+        try:
+            install_metadata["unicode"] = stage_unicode_provider(
+                ROOT / "backend" / "vendor" / "utf8proc",
+                ROOT / "backend" / "build" / "unicode" / "libaevix-unicode.a", stage)
+        except (OSError, ValueError, KeyError) as exc:
+            p.error(str(exc))
         (share / "install.json").write_text(json.dumps(install_metadata, sort_keys=True) + "\n")
         notices = share / "licenses"
         copy(ROOT / "LICENSE", notices / "Aevix.txt")

@@ -1258,6 +1258,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"fs_path_raw", "string"},
             {"hash_digest_raw", "string"},
             {"gzip_transform_raw", "string"},
+            {"unicode_transform_raw", "string"},
             {"zip_payload_raw", "string"},
             {"archive_stage_begin_raw", "int"},
             {"archive_stage_write_raw", "int"},
@@ -2431,6 +2432,24 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             auto decode = module->getOrInsertFunction("__aevix_zip_payload_raw",
                 llvm::FunctionType::get(builder->getVoidTy(), signature, false));
             builder->CreateCall(decode, args);
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "unicode_transform_raw") {
+            if (call->args.size() != 2) error("unicode_transform_raw() has invalid arity");
+            auto* bytes = coerce_expr_to(call->args[0], "string");
+            auto* op = generate_expr(call->args[1]);
+            if (!bytes || !op) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(bytes->getType()) || op->getType() != i32)
+                error("Unicode arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "unicode.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "unicode.result.size");
+            auto transform = module->getOrInsertFunction("__aevix_unicode_transform_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(transform, {builder->CreateExtractValue(bytes, 0),
+                builder->CreateExtractValue(bytes, 1), op, result_data, result_size});
             return make_string_slice(builder->CreateLoad(ptr, result_data),
                                      builder->CreateLoad(i32, result_size));
         }
