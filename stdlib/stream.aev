@@ -1,24 +1,35 @@
 // A bounded, binary-safe chunk interface for memory and borrowed file input.
 // Readers never close a handle: the caller that opened it remains the owner.
 import "std:io" as io;
+import "std:net" as net;
+import "std:time" as clock;
 
-pub enum SourceKind { Memory, File }
-pub enum ReadError { InvalidArgument, Limit, Io }
+pub enum SourceKind { Memory, File, Tcp }
+pub enum ReadError { InvalidArgument, Limit, Io, TimedOut }
 pub enum ReadOutcome { Data(string), End, Failed(ReadError) }
 
 pub struct Reader {
     kind: SourceKind,
     bytes: string,
     cursor: int,
-    token: int
+    token: int,
+    timeout_ms: int
 }
 
 pub func from_memory(bytes: string): Reader {
-    return Reader { SourceKind.Memory, bytes, 0, 0 };
+    return Reader { SourceKind.Memory, bytes, 0, 0, 0 };
 }
 
 pub func borrow_file(token: int): Reader {
-    return Reader { SourceKind.File, "", 0, token };
+    return Reader { SourceKind.File, "", 0, token, 0 };
+}
+
+pub func borrow_tcp_input(token: int, timeout_ms: int): Reader {
+    return Reader { SourceKind.Tcp, "", 0, token, timeout_ms };
+}
+
+func _valid_timeout(timeout_ms: int): bool {
+    return timeout_ms >= 1 && timeout_ms <= 600000;
 }
 
 pub func max_chunk(): int { return 65536; }
@@ -26,6 +37,22 @@ pub func max_chunk(): int { return 65536; }
 pub func read(reader: ref Reader, limit: int): ReadOutcome {
     if (limit < 1 || limit > max_chunk()) {
         return ReadOutcome.Failed(ReadError.InvalidArgument);
+    }
+    if (reader.kind == SourceKind.Tcp) {
+        if (reader.token <= 0 || !_valid_timeout(reader.timeout_ms)) {
+            return ReadOutcome.Failed(ReadError.InvalidArgument);
+        }
+        let result = net.receive(net.Connection { reader.token }, limit, reader.timeout_ms);
+        match (result) {
+            case net.ReceiveOutcome.Data(bytes): { return ReadOutcome.Data(bytes); }
+            case net.ReceiveOutcome.End: { return ReadOutcome.End; }
+            case net.ReceiveOutcome.Failed(kind): {
+                if (kind == net.NetError.TimedOut) { return ReadOutcome.Failed(ReadError.TimedOut); }
+                if (kind == net.NetError.InvalidArgument) { return ReadOutcome.Failed(ReadError.InvalidArgument); }
+                return ReadOutcome.Failed(ReadError.Io);
+            }
+        }
+        return ReadOutcome.Failed(ReadError.Io);
     }
     if (reader.kind == SourceKind.File) {
         if (reader.token <= 0) { return ReadOutcome.Failed(ReadError.InvalidArgument); }
@@ -54,17 +81,55 @@ pub func read(reader: ref Reader, limit: int): ReadOutcome {
 
 // A sink borrows an atomic output token or writes to stdout. Only the
 // owner can commit, discard, or close the staged output.
-pub enum SinkKind { Stdout, AtomicFile }
-pub enum WriteError { InvalidArgument, Limit, Io }
-pub struct Writer { kind: SinkKind, token: int }
+pub enum SinkKind { Stdout, AtomicFile, Tcp }
+pub enum WriteError { InvalidArgument, Limit, Io, TimedOut }
+pub struct Writer { kind: SinkKind, token: int, timeout_ms: int }
 
-pub func to_stdout(): Writer { return Writer { SinkKind.Stdout, 0 }; }
-pub func borrow_atomic_file(token: int): Writer { return Writer { SinkKind.AtomicFile, token }; }
+pub func to_stdout(): Writer { return Writer { SinkKind.Stdout, 0, 0 }; }
+pub func borrow_atomic_file(token: int): Writer { return Writer { SinkKind.AtomicFile, token, 0 }; }
+
+pub func borrow_tcp_output(token: int, timeout_ms: int): Writer {
+    return Writer { SinkKind.Tcp, token, timeout_ms };
+}
+
+func _write_tcp(target: Writer, bytes: string): Result<bool, WriteError> {
+    if (target.token <= 0 || !_valid_timeout(target.timeout_ms)) {
+        return Result<bool, WriteError>.Err(WriteError.InvalidArgument);
+    }
+    let start = clock.monotonic_ns();
+    if (start < to_i64(0)) { return Result<bool, WriteError>.Err(WriteError.Io); }
+    let budget = to_i64(target.timeout_ms) * to_i64(1000000);
+    let at = 0;
+    while (at < len(bytes)) {
+        let now = clock.monotonic_ns();
+        if (now < start) { return Result<bool, WriteError>.Err(WriteError.Io); }
+        let left = budget - (now - start);
+        if (left <= to_i64(0)) { return Result<bool, WriteError>.Err(WriteError.TimedOut); }
+        let ms = to_int((left + to_i64(999999)) / to_i64(1000000));
+        let failed = false;
+        let failure = WriteError.Io;
+        epoch {
+            let count = len(bytes) - at;
+            if (count > 4096) { count = 4096; }
+            match (net.send_chunk(net.Connection { target.token }, substr(bytes, at, count), ms)) {
+                case Result.Ok(written): { at += written; }
+                case Result.Err(kind): {
+                    failed = true;
+                    if (kind == net.NetError.TimedOut) { failure = WriteError.TimedOut; }
+                    if (kind == net.NetError.InvalidArgument) { failure = WriteError.InvalidArgument; }
+                }
+            }
+        }
+        if (failed) { return Result<bool, WriteError>.Err(failure); }
+    }
+    return Result<bool, WriteError>.Ok(true);
+}
 
 pub func write_chunk(target: Writer, bytes: string): Result<bool, WriteError> {
     if (len(bytes) > max_chunk()) {
         return Result<bool, WriteError>.Err(WriteError.Limit);
     }
+    if (target.kind == SinkKind.Tcp) { return _write_tcp(target, bytes); }
     if (target.kind == SinkKind.AtomicFile) {
         if (target.token <= 0) { return Result<bool, WriteError>.Err(WriteError.InvalidArgument); }
         match (io.write_output_chunk(io.AtomicOutput { target.token }, bytes)) {
@@ -86,7 +151,9 @@ pub struct CopyIssue { code: CopyError, copied: i64 }
 pub func copy(source: ref Reader, target: Writer, chunk_bytes: int, maximum: i64): Result<i64, CopyIssue> {
     let copied: i64 = 0;
     if (chunk_bytes < 1 || chunk_bytes > max_chunk() || maximum < 0 ||
-        (target.kind == SinkKind.AtomicFile && target.token <= 0)) {
+        (target.kind == SinkKind.AtomicFile && target.token <= 0) ||
+        (target.kind == SinkKind.Tcp && (target.token <= 0 || !_valid_timeout(target.timeout_ms))) ||
+        (source.kind == SourceKind.Tcp && (source.token <= 0 || !_valid_timeout(source.timeout_ms)))) {
         return Result<i64, CopyIssue>.Err(CopyIssue { CopyError.InvalidArgument, copied });
     }
     let finished = false;

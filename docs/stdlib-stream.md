@@ -36,3 +36,17 @@ contract. It does not introduce tasks, async I/O or a background thread.
 - [Write and rollback test](../frontend/tests/stdlib_stream/writer.aev).
 
 Sockets remain planned.
+
+## Borrow TCP streams
+
+`borrow_tcp_input(token, timeout_ms)` and
+`borrow_tcp_output(token, timeout_ms)` adapt a connection opened by
+`std:net`. They do not create or close sockets. Use separate borrowed
+read and write views as needed, and keep the original close ownership.
+
+A read returns the available bytes, a clean EOF, or a typed error.
+A write retries partial sends until the chunk is written or the
+operation's timeout expires. A failed write may have sent a prefix;
+close the connection rather than retrying the original whole chunk.
+The timeout is per read or complete chunk write, not per `copy`.
+Use a separate application deadline if a whole transfer has a budget.
