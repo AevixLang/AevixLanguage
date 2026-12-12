@@ -34,7 +34,7 @@ def build(tmp_path, source, sos):
 
 
 def function_ir(ir, symbol):
-    body = re.search(r"^define[^\n]*@" + symbol + r"\([^\n]*\{\n(.*?)^}", ir, re.S | re.M)
+    body = re.search(r"^define[^\n]*@" + "__aevix_user_" + re.escape(symbol) + r"\([^\n]*\{\n(.*?)^}", ir, re.S | re.M)
     assert body, (symbol, ir)
     return body.group(1)
 

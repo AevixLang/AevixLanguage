@@ -1,0 +1,29 @@
+import "std:math" as math;
+let n = to_int(arg(0));
+let add_mode = arg(1) == "add";
+let state: i64 = 37;
+let max_i64: i64 = 9223372036854775807;
+let checksum: i64 = 0;
+let count = 0;
+let i = 0;
+while (i < n) {
+    state = (state * 48271 + 1) % 2147483647;
+    let x = (state - 1073741824) * to_i64(1048576);
+    let y = (state % to_i64(131071) - to_i64(65536)) * to_i64(65536);
+    let pair = math.CheckedI64 { false, to_i64(0) };
+    if (add_mode) {
+        let rhs = y * to_i64(1073741824);
+        if (state % to_i64(4) == to_i64(0)) { rhs = max_i64 - to_i64(1024); }
+        pair = math.checked_add_i64(x, rhs);
+    } else {
+        let rhs = y;
+        if (state % to_i64(4) != to_i64(0)) { rhs = y / to_i64(524288); }
+        pair = math.checked_mul_i64(x, rhs);
+    }
+    if (pair.ok) {
+        count += 1;
+        checksum += pair.value % 7919;
+    }
+    i += 1;
+}
+print count, checksum;

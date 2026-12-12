@@ -348,8 +348,18 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 		{"link", func() error {
 			runtimeObj := nativeComponent("runtime.o")
 			args := append([]string{objPath, runtimeObj}, linkFiles...)
+			tlsArgs, err := nativeTLSLinkArgs(optPath)
+			if err != nil {
+				return err
+			}
+			args = append(args, tlsArgs...)
+			unicodeArgs, err := nativeUnicodeLinkArgs(optPath)
+			if err != nil {
+				return err
+			}
+			args = append(args, unicodeArgs...)
 			if runtime.GOOS == "linux" {
-				args = append(args, "-pthread")
+				args = append(args, "-pthread", "-ldl")
 			}
 			args = append(args, "-lm", "-o", progOut)
 			if !profile.generate {
@@ -667,6 +677,7 @@ type buildOptions struct {
 	output    string
 	mode      string
 	verbose   bool
+	fetch     bool
 	sos       bool
 	sosReport bool
 	profile   profileOptions
@@ -678,6 +689,11 @@ func parseBuildFlags(args []string) (buildOptions, error) {
 		switch args[i] {
 		case "-v":
 			options.verbose = true
+		case "--fetch":
+			if options.fetch {
+				return options, fmt.Errorf("pass --fetch once")
+			}
+			options.fetch = true
 		case "--sos":
 			options.sos = true
 		case "--sos-report":
@@ -718,6 +734,12 @@ func parseBuildFlags(args []string) (buildOptions, error) {
 			}
 			options.source = args[i]
 		}
+	}
+	if options.fetch && options.source != "" {
+		return options, fmt.Errorf("--fetch requires project mode; omit the explicit source")
+	}
+	if options.fetch && options.stage != "" {
+		return options, fmt.Errorf("--fetch cannot be combined with --stage")
 	}
 	if options.profile.generate && options.profile.use != "" {
 		return options, fmt.Errorf("--profile-generate and --profile cannot be used together")
@@ -772,7 +794,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  --version | doctor      Show version or check the compiler installation")
 	fmt.Fprintln(os.Stderr, "  new <name>               Create a project with source and tests")
 	fmt.Fprintln(os.Stderr, "  check [file.aev] [--project] [--format json]   Check a file or manifest entry")
-	fmt.Fprintln(os.Stderr, "  build [file.aev] [-o path] [--mode debug|release] [-v] [--stage <name>] [--sos | --sos-report] [--profile-generate | --profile <file>]")
+	fmt.Fprintln(os.Stderr, "  build [file.aev] [--fetch] [-o path] [--mode debug|release] [-v] [--stage <name>] [--sos | --sos-report] [--profile-generate | --profile <file>]")
+	fmt.Fprintln(os.Stderr, "    --fetch               Project mode only: install verified dependencies from an existing aevix.lock before building")
 	fmt.Fprintln(os.Stderr, "  run [file.aev] [-v] [-- args...]    Build and run a source file or manifest entry")
 	fmt.Fprintln(os.Stderr, "  test [--filter GLOB] [--timeout DURATION] [--format text|json]  Run project tests")
 	fmt.Fprintln(os.Stderr, "  selftest [pytest args]  Run the compiler internal test suite")

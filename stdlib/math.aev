@@ -1,119 +1,228 @@
-// std:math — integer math and utility functions.
-//
-// Float math (sqrt, sin, cos, tan, log, exp, floor, ceil, pow) and abs/min/max
-// are available as compiler builtins everywhere and need no import — this module
-// adds the higher-level helpers on top of them.
+// std:math: companion functions for the built-in scalar math operations.
+// float and f64 are aliases; sqrt, sin, cos, tan, log, exp, floor, ceil, pow,
+// abs, min, and max remain compiler builtins and need no import.
 
-// absolute value is a builtin — not redefined here to avoid shadowing
-// clamp x to [lo, hi]
-
-// clamp x to [lo, hi]
-func clamp(x: int, lo: int, hi: int) : int {
+pub func clamp(x: int, lo: int, hi: int): int {
     if (x < lo) { return lo; }
     if (x > hi) { return hi; }
     return x;
 }
 
-// integer power: base^exp (exp >= 0)
-func pow_int(base: int, exp: int) : int {
+// Legacy unchecked power: representable inputs retain their original result.
+pub func pow_int(base: int, exp: int): int {
     if (exp < 0) { exit(1); }
-    let r = 1;
-    let b = base;
-    let e = exp;
-    while (e > 0) {
-        if (e % 2 == 1) { r = r * b; }
-        b = b * b;
-        e = e / 2;
+    if (exp == 0) { return 1; }
+    if (base == 0 || base == 1) { return base; }
+    if (base == -1) {
+        if (exp % 2 == 0) { return 1; }
+        return -1;
     }
-    return r;
+    let result = 1;
+    let factor = base;
+    let e = exp;
+    while (e > 1) {
+        if (e % 2 == 1) { result = result * factor; }
+        e = e / 2;
+        factor = factor * factor;
+    }
+    return result * factor;
 }
 
-// factorial (small inputs only; overflow is UB like everything else)
-func fact(n: int) : int {
+// Legacy unchecked factorial: use checked_fact_int for untrusted n.
+pub func fact(n: int): int {
     if (n < 0) { exit(1); }
-    let r = 1;
+    let result = 1;
     let i = 2;
     while (i <= n) {
-        r = r * i;
-        i = i + 1;
+        result = result * i;
+        i += 1;
     }
-    return r;
+    return result;
 }
 
-// Widen before taking magnitudes so even the minimum int is exact.
-func gcd(a: int, b: int) : int {
-    let left = to_i64(a);
-    let right = to_i64(b);
-    if (left < 0) { left = -left; }
-    if (right < 0) { right = -right; }
-    while (right != 0) {
+func magnitude_int(value: int): u32 {
+    let n = to_i64(value);
+    if (n < 0) { n = -n; }
+    return to_u32(n);
+}
+
+func gcd_unsigned(lhs: u32, rhs: u32): u32 {
+    let left = lhs;
+    let right = rhs;
+    while (right != to_u32(0)) {
         let next = right;
         right = left % right;
         left = next;
     }
-    return to_i32(left);
+    return left;
 }
 
-// A zero operand has LCM zero, including the pair (0, 0).
-func lcm(a: int, b: int) : int {
-    if (a == 0 || b == 0) { return 0; }
-    let product = (to_i64(a) / to_i64(gcd(a, b))) * to_i64(b);
-    if (product < 0) { product = -product; }
-    return to_i32(product);
+// Exact i64 magnitudes for all pairs of int inputs, including INT_MIN.
+pub func gcd_wide(a: int, b: int): i64 {
+    return to_i64(gcd_unsigned(magnitude_int(a), magnitude_int(b)));
 }
 
-// is n even?
-func is_even(n: int) : bool {
-    return n % 2 == 0;
+pub func lcm_wide(a: int, b: int): i64 {
+    if (a == 0 || b == 0) { return to_i64(0); }
+    let left = magnitude_int(a);
+    let right = magnitude_int(b);
+    // Exact division first. The product of two int magnitudes fits i64.
+    return to_i64(left / gcd_unsigned(left, right)) * to_i64(right);
 }
 
-// is n odd?
-func is_odd(n: int) : bool {
-    return n % 2 != 0;
+// Keep the original checked-conversion behavior for unrepresentable int results.
+pub func gcd(a: int, b: int): int { return to_i32(gcd_wide(a, b)); }
+pub func lcm(a: int, b: int): int { return to_i32(lcm_wide(a, b)); }
+
+pub func is_even(n: int): bool { return n % 2 == 0; }
+pub func is_odd(n: int): bool { return n % 2 != 0; }
+pub func pi(): float { return 3.14159265358979323846; }
+pub func e(): float { return 2.71828182845904523536; }
+
+// On failure domain/overflow checks return false and zero, never a partial result.
+pub struct CheckedI32 { ok: bool, value: int }
+pub struct CheckedI64 { ok: bool, value: i64 }
+pub struct CheckedF64 { ok: bool, value: f64 }
+
+func fit_int(n: i64): CheckedI32 {
+    let high: i64 = 2147483647;
+    let low: i64 = -2147483648;
+    if (n < low || n > high) { return CheckedI32 { false, 0 }; }
+    return CheckedI32 { true, to_i32(n) };
 }
 
-// ========================================================================
-// FLOAT math — needs runtime intrinsics (TODO)
-// ========================================================================
+pub func checked_gcd(a: int, b: int): CheckedI32 { return fit_int(gcd_wide(a, b)); }
+pub func checked_lcm(a: int, b: int): CheckedI32 { return fit_int(lcm_wide(a, b)); }
 
-// NOTE: float builtins (sqrt, sin, cos, tan, log, exp, floor, ceil, pow)
-// are already available as builtins and do not require `import "std:math"`.
-// This stdlib provides higher-level integer and utility functions on top of
-// the existing type system.
-
-// PI approximation
-func pi() : float {
-    return 3.14159265358979323846;
+pub func checked_pow_int(base: int, exp: int): CheckedI32 {
+    if (exp < 0) { return CheckedI32 { false, 0 }; }
+    if (exp == 0) { return CheckedI32 { true, 1 }; }
+    if (base == 0 || base == 1) { return CheckedI32 { true, base }; }
+    if (base == -1) {
+        if (exp % 2 == 0) { return CheckedI32 { true, 1 }; }
+        return CheckedI32 { true, -1 };
+    }
+    // With |base| >= 2, even the smallest power after exponent 31 cannot fit.
+    if (exp > 31) { return CheckedI32 { false, 0 }; }
+    let result = 1;
+    let factor = base;
+    let e = exp;
+    while (e > 1) {
+        if (e % 2 == 1) {
+            let pair = fit_int(to_i64(result) * to_i64(factor));
+            if (!pair.ok) { return pair; }
+            result = pair.value;
+        }
+        e = e / 2;
+        let square = fit_int(to_i64(factor) * to_i64(factor));
+        if (!square.ok) { return square; }
+        factor = square.value;
+    }
+    return fit_int(to_i64(result) * to_i64(factor));
 }
 
-// E approximation
-func e() : float {
-    return 2.71828182845904523536;
-}
-// A checked arithmetic failure leaves value zero; callers must inspect ok.
-struct CheckedI64 {
-    ok: bool,
-    value: i64
+pub func checked_fact_int(n: int): CheckedI32 {
+    if (n < 0 || n > 12) { return CheckedI32 { false, 0 }; }
+    return CheckedI32 { true, fact(n) };
 }
 
-func checked_add_i64(lhs: i64, rhs: i64) : CheckedI64 {
-    let high: i64 = 9223372036854775807;
-    let low: i64 = -9223372036854775808;
-    if (rhs > 0 && lhs > high - rhs) { return CheckedI64 { false, to_i64(0) }; }
-    if (rhs < 0 && lhs < low - rhs) { return CheckedI64 { false, to_i64(0) }; }
+pub func checked_add_i64(lhs: i64, rhs: i64) : CheckedI64 {
+    if (math_sadd_overflow_raw(lhs, rhs)) { return CheckedI64 { false, to_i64(0) }; }
     return CheckedI64 { true, lhs + rhs };
 }
 
-func checked_mul_i64(lhs: i64, rhs: i64) : CheckedI64 {
-    let high: i64 = 9223372036854775807;
-    let low: i64 = -9223372036854775808;
-    if (lhs == 0 || rhs == 0) { return CheckedI64 { true, to_i64(0) }; }
-    if (lhs > 0) {
-        if (rhs > 0 && lhs > high / rhs) { return CheckedI64 { false, to_i64(0) }; }
-        if (rhs < 0 && rhs < low / lhs) { return CheckedI64 { false, to_i64(0) }; }
-    } else {
-        if (rhs > 0 && lhs < low / rhs) { return CheckedI64 { false, to_i64(0) }; }
-        if (rhs < 0 && lhs < high / rhs) { return CheckedI64 { false, to_i64(0) }; }
-    }
+pub func checked_mul_i64(lhs: i64, rhs: i64) : CheckedI64 {
+    if (math_smul_overflow_raw(lhs, rhs)) { return CheckedI64 { false, to_i64(0) }; }
     return CheckedI64 { true, lhs * rhs };
+}
+
+pub func checked_pow_i64(base: i64, exp: int): CheckedI64 {
+    if (exp < 0) { return CheckedI64 { false, to_i64(0) }; }
+    if (exp == 0) { return CheckedI64 { true, to_i64(1) }; }
+    if (base == 0 || base == 1) { return CheckedI64 { true, base }; }
+    if (base == -1) {
+        if (exp % 2 == 0) { return CheckedI64 { true, to_i64(1) }; }
+        return CheckedI64 { true, to_i64(-1) };
+    }
+    if (exp > 63) { return CheckedI64 { false, to_i64(0) }; }
+    let result: i64 = 1;
+    let factor = base;
+    let e = exp;
+    while (e > 1) {
+        if (e % 2 == 1) {
+            let pair = checked_mul_i64(result, factor);
+            if (!pair.ok) { return pair; }
+            result = pair.value;
+        }
+        e = e / 2;
+        let square = checked_mul_i64(factor, factor);
+        if (!square.ok) { return square; }
+        factor = square.value;
+    }
+    return checked_mul_i64(result, factor);
+}
+
+pub func checked_fact_i64(n: int): CheckedI64 {
+    if (n < 0 || n > 20) { return CheckedI64 { false, to_i64(0) }; }
+    let result: i64 = 1;
+    let i = 2;
+    while (i <= n) { result *= to_i64(i); i += 1; }
+    return CheckedI64 { true, result };
+}
+
+// Aevix != on NaN is ordered; negated equality is intentional.
+pub func is_nan_f64(x: f64): bool { return !(x == x); }
+pub func is_finite_f64(x: f64): bool { return (x - x) == 0.0; }
+pub func is_infinite_f64(x: f64): bool { return x == x && !is_finite_f64(x); }
+
+func magnitude_f64(x: f64): f64 {
+    if (x == 0.0) { return to_f64(0.0); }
+    if (x < 0.0) { return -x; }
+    return x;
+}
+
+// Scaled Euclidean norm: avoid squaring the original magnitude.
+// Infinity wins over NaN; two zero inputs produce positive zero.
+pub func hypot_f64(x: f64, y: f64): f64 {
+    let a = magnitude_f64(x);
+    let b = magnitude_f64(y);
+    if (is_infinite_f64(a)) { return a; }
+    if (is_infinite_f64(b)) { return b; }
+    if (is_nan_f64(a)) { return a; }
+    if (is_nan_f64(b)) { return b; }
+    if (a < b) { let exchanged = a; a = b; b = exchanged; }
+    if (b == 0.0) { return a; }
+    let ratio = b / a;
+    return a * sqrt(1.0 + ratio * ratio);
+}
+
+// Finite endpoints and t in [0,1]. Preserve endpoints exactly and avoid
+// subtracting opposite-sign values whose difference could overflow.
+pub func checked_lerp_f64(a: f64, b: f64, t: f64): CheckedF64 {
+    if (!is_finite_f64(a) || !is_finite_f64(b) || !(0.0 <= t && t <= 1.0)) {
+        return CheckedF64 { false, to_f64(0.0) };
+    }
+    if (t == 0.0) { return CheckedF64 { true, a }; }
+    if (t == 1.0) { return CheckedF64 { true, b }; }
+    if (a == b) { return CheckedF64 { true, a }; }
+    let value = a;
+    if ((a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)) {
+        value = (1.0 - t) * a + t * b;
+    } else {
+        value = a + t * (b - a);
+    }
+    // Keep interpolation inside the closed interval despite rounding.
+    if (a < b) {
+        if (value < a) { value = a; }
+        if (value > b) { value = b; }
+    } else {
+        if (value < b) { value = b; }
+        if (value > a) { value = a; }
+    }
+    return CheckedF64 { true, value };
+}
+
+// Explicit fused multiply-add computes x*y+z with one rounding.
+pub func fused_multiply_add(x: float, y: float, z: float): float {
+    return math_fma_raw(x, y, z);
 }

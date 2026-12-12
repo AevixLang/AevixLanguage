@@ -64,6 +64,46 @@ def header_fingerprint(header):
     return {"version": json_header_version(header), "sha256": digest.hexdigest()}
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def openssl_fingerprint(prefix, pin_path, license_path):
+    pin = json.loads(pin_path.read_text(encoding="utf-8"))
+    version, source = pin.get("version", ""), pin.get("source_sha256", "")
+    if pin.get("schema") != 1 or not re.fullmatch(r"3\.[0-9]+\.[0-9]+", version) or \
+            not re.fullmatch(r"[a-f0-9]{64}", source):
+        raise ValueError("invalid upstream OpenSSL source pin")
+    headers = prefix / "include" / "openssl"
+    text = (headers / "opensslv.h").read_text(encoding="utf-8")
+    fields = [re.search(r"(?m)^\s*#\s*define\s+OPENSSL_VERSION_" + name + r"\s+(\d+)", text)
+              for name in ("MAJOR", "MINOR", "PATCH")]
+    if not all(fields) or ".".join(field.group(1) for field in fields) != version:
+        raise ValueError("OpenSSL headers do not match the upstream pin")
+    header_hashes = {}
+    for path in sorted(headers.rglob("*.h")):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"untrusted staged OpenSSL include: {path}")
+        header_hashes[path.relative_to(headers).as_posix()] = sha256_file(path)
+    libraries = {}
+    for name in ("libssl.a", "libcrypto.a"):
+        path = prefix / "lib" / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size <= 8:
+            raise ValueError(f"invalid staged OpenSSL archive: {path}")
+        with path.open("rb") as stream:
+            if stream.read(8) != b"!<arch>\n":
+                raise ValueError(f"not an ordinary static OpenSSL archive: {path}")
+        libraries[name] = sha256_file(path)
+    if license_path.is_symlink() or not license_path.is_file() or not license_path.stat().st_size:
+        raise ValueError("missing exact upstream OpenSSL notice")
+    return {"version": version, "source_sha256": source, "headers": header_hashes,
+            "static_archives": libraries, "notice_sha256": sha256_file(license_path)}
+
+
 def capture(args):
     system = platform.system()
     machine = platform.machine()
@@ -87,7 +127,7 @@ def capture(args):
             if not re.search(r"\bversion\s+" + re.escape(version) + r"\b", full):
                 raise ValueError(f"{name} does not match llvm-config {version}")
             llvm[name]["version"] = version
-    return {
+    report = {
         "schema": 1,
         "target": target,
         "host": host,
@@ -98,6 +138,9 @@ def capture(args):
         "cxx": fingerprint(args.cxx),
         "nlohmann": header_fingerprint(args.nlohmann_header),
     }
+    if args.openssl_prefix is not None:
+        report["openssl"] = openssl_fingerprint(args.openssl_prefix, args.openssl_pin, args.openssl_license)
+    return report
 
 
 def changed_fields(expected, actual, prefix=()):
@@ -115,6 +158,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--llvm-bin", type=Path, required=True)
     parser.add_argument("--nlohmann-header", type=Path, required=True)
+    parser.add_argument("--openssl-prefix", type=Path)
+    parser.add_argument("--openssl-pin", type=Path)
+    parser.add_argument("--openssl-license", type=Path)
     parser.add_argument("--go", type=Path)
     parser.add_argument("--cmake", type=Path)
     parser.add_argument("--cc", type=Path)
@@ -123,6 +169,9 @@ def main():
     mode.add_argument("--capture", type=Path, help="create a new lock file")
     mode.add_argument("--verify", type=Path, help="check the current host against a lock file")
     args = parser.parse_args()
+    provider = (args.openssl_prefix, args.openssl_pin, args.openssl_license)
+    if any(provider) and not all(provider):
+        parser.error("pass --openssl-prefix, --openssl-pin and --openssl-license together")
     try:
         for name in ("go", "cmake", "cc", "cxx"):
             setattr(args, name, getattr(args, name) or found("c++" if name == "cxx" else name))

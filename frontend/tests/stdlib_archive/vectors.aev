@@ -1,0 +1,20 @@
+import "std:archive" as archive;
+import "std:io" as io;
+
+func reject(file: string, members: int, nodes: int, bytes: int, code: archive.RestoreCode) {
+    match (archive.plan_tar_restore(io.read_file(file), members, nodes, to_i64(bytes))) {
+        case Result.Ok(plan): { print plan.members; exit(1); }
+        case Result.Err(issue): { assert(issue.code == code); }
+    }
+}
+match (archive.plan_tar_restore(io.read_file("fixtures/valid.tar"), 3, 5, to_i64(3))) {
+    case Result.Ok(plan): { assert(plan.members == 3 && plan.nodes == 5 && plan.bytes == to_i64(3)); }
+    case Result.Err(issue): { print issue.code, issue.position; exit(2); }
+}
+reject("fixtures/valid.tar", 2, 5, 3, archive.RestoreCode.Limit);
+reject("fixtures/valid.tar", 3, 4, 3, archive.RestoreCode.Limit);
+reject("fixtures/valid.tar", 3, 5, 2, archive.RestoreCode.Limit);
+reject("fixtures/duplicate.tar", 3, 5, 8, archive.RestoreCode.Duplicate);
+reject("fixtures/file_first.tar", 3, 5, 8, archive.RestoreCode.PathConflict);
+reject("fixtures/child_first.tar", 3, 5, 8, archive.RestoreCode.PathConflict);
+print "archive plan ok";

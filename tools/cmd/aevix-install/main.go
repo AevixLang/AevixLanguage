@@ -28,9 +28,10 @@ const maxArchive int64 = 2 << 30
 const maxExtract int64 = 4 << 30
 
 type manifest struct {
-	Schema  int    `json:"schema"`
-	Version string `json:"version"`
-	Target  string `json:"target"`
+	Schema  int         `json:"schema"`
+	Version string      `json:"version"`
+	Target  string      `json:"target"`
+	TLS     *tlsPayload `json:"tls,omitempty"`
 }
 
 func main() {
@@ -603,5 +604,5 @@ func validateContents(dest, version string) error {
 			return fmt.Errorf("missing executable %s", name)
 		}
 	}
-	return nil
+	return validateTLSPayload(dest, m.TLS)
 }

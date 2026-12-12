@@ -1,0 +1,18 @@
+import "std:archive" as archive;
+import "std:io" as io;
+
+let parent = arg(0);
+let valid = io.read_file("fixtures/valid.tar");
+match (archive.restore_tar(valid, parent, "restored", 3, 5, to_i64(3))) {
+    case Result.Ok(plan): { assert(plan.nodes == 5 && plan.bytes == to_i64(3)); }
+    case Result.Err(issue): { print issue.code, issue.position; exit(1); }
+}
+match (archive.restore_tar(valid, parent, "restored", 3, 5, to_i64(3))) {
+    case Result.Ok(plan): { exit(2); }
+    case Result.Err(issue): { assert(issue.code == archive.RestoreCode.AlreadyExists); }
+}
+match (archive.restore_tar(io.read_file("fixtures/duplicate.tar"), parent, "invalid", 3, 5, to_i64(10))) {
+    case Result.Ok(plan): { exit(3); }
+    case Result.Err(issue): { assert(issue.code == archive.RestoreCode.Duplicate); }
+}
+print "archive restore ok";

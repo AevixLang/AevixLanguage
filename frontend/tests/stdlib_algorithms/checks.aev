@@ -1,0 +1,74 @@
+import "std:algorithms" as a;
+
+func some(result: Option<int>, expected: int) {
+    match (result) {
+        case Option.Some(value): { assert(value == expected); }
+        case Option.None: { exit(10); }
+    }
+}
+func none(result: Option<int>) {
+    match (result) {
+        case Option.Some(value): { exit(11); }
+        case Option.None: { }
+    }
+}
+assert(a.max_capacity() == 65536);
+let q = a.new_deque<int>(7);
+let h = a.new_min_heap<int>(9);
+assert(a.deque_capacity<int>(q) == 7 && a.heap_capacity<int>(h) == 9);
+let bad = a.new_deque<int>(0);
+assert(a.deque_push_back<int>(ref bad, 1) == a.PutStatus.InvalidState);
+assert(!a.deque_clear<int>(ref bad));
+let bad_heap = a.new_min_heap<int>(65537);
+assert(a.heap_push<int>(ref bad_heap, 1) == a.PutStatus.InvalidState);
+assert(!a.heap_clear<int>(ref bad_heap));
+
+let strings = a.new_deque<string>(1);
+assert(a.deque_push_back<string>(ref strings, "лиса") == a.PutStatus.Added);
+assert(a.deque_push_front<string>(ref strings, "other") == a.PutStatus.Full);
+match (a.deque_pop_back<string>(ref strings)) {
+    case Option.Some(value): { assert(value == "лиса"); }
+    case Option.None: { exit(12); }
+}
+assert(a.deque_push_front<string>(ref strings, "") == a.PutStatus.Added);
+assert(a.deque_clear<string>(ref strings));
+assert(a.deque_len<string>(strings) == 0);
+epoch {
+    assert(a.deque_push_front<int>(ref q, 1) == a.PutStatus.InvalidState);
+    assert(a.heap_push<int>(ref h, 1) == a.PutStatus.InvalidState);
+    none(a.deque_pop_back<int>(ref q));
+    none(a.heap_pop<int>(ref h));
+}
+assert(a.deque_capacity<int>(q) == 7 && a.heap_capacity<int>(h) == 9);
+
+let empty: int[] = [];
+assert(a.sort_in_place<int>(empty));
+assert(a.lower_bound<int>(empty, 1) == 0 && a.upper_bound<int>(empty, 1) == 0);
+none(a.binary_find<int>(empty, 1));
+
+let floats = new f64[4];
+floats[0] = 3.25;
+floats[1] = -2.5;
+floats[2] = 3.25;
+floats[3] = 0.125;
+assert(a.sort_in_place<f64>(floats));
+assert(floats[0] == -2.5 && floats[1] == 0.125);
+assert(a.lower_bound<f64>(floats, 3.25) == 2 && a.upper_bound<f64>(floats, 3.25) == 4);
+some(a.binary_find<f64>(floats, 0.125), 1);
+
+let not_number = to_float("nan");
+let floats_heap = a.new_min_heap<f64>(2);
+assert(a.heap_push<f64>(ref floats_heap, not_number) == a.PutStatus.Unordered);
+assert(a.heap_len<f64>(floats_heap) == 0);
+assert(a.heap_push<f64>(ref floats_heap, -0.5) == a.PutStatus.Added);
+match (a.heap_pop<f64>(ref floats_heap)) {
+    case Option.Some(value): { assert(value == -0.5); }
+    case Option.None: { exit(13); }
+}
+floats[1] = not_number;
+assert(!a.sort_in_place<f64>(floats));
+assert(floats[0] == -2.5 && floats[2] == 3.25 && floats[3] == 3.25);
+assert(!(floats[1] == floats[1]));
+assert(a.lower_bound<f64>(floats, not_number) == -1);
+assert(a.upper_bound<f64>(floats, not_number) == -1);
+none(a.binary_find<f64>(floats, not_number));

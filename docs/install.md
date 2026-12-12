@@ -2,6 +2,43 @@
 
 macOS ARM64 and Ubuntu 24.04 x86-64 packages are available. macOS still needs an Apple SDK and linker; this is not a notarized package. On Ubuntu some system linker tools and libc development files are required (tested with binutils, GCC and libc6-dev). The package supplies LLVM/Clang, not the OS SDK.
 
+[Русский](ru/install.ru.md) · [Versioned references](language/README.md)
+
+## Aevix 0.18.0: signed component installation
+
+After the [v0.18.0 assets](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0) are published, run this
+command. It verifies the launcher's checksum before running it.
+
+```sh
+(
+  set -eu
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.18.0
+  temp=$(mktemp -d)
+  trap 'rm -rf "$temp"' EXIT
+  curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"
+  curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh.sha256" -o "$temp/sha256"
+  read -r expected name < "$temp/sha256"
+  test "$name" = install-aevix.sh
+  printf '%s\n' "$expected" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$temp/install.sh")
+  else
+    actual=$(shasum -a 256 "$temp/install.sh")
+  fi
+  test "${actual%% *}" = "$expected" || { echo 'Aevix installer checksum mismatch' >&2; exit 1; }
+  sh "$temp/install.sh" --user
+)
+```
+
+A personal install uses `~/.local`. Change `--user` to `--system` to install
+for all users. Run `aevix --version` and `aevix doctor` after installation.
+The signed component plan reuses a compatible LLVM installation if present.
+For offline use download the complete `aevix-0.18.0-darwin-arm64.tar.gz`
+or `aevix-0.18.0-linux-amd64.tar.gz`, the target's native installer, and
+its matching signed metadata from the same release. The earlier 0.17 command
+is preserved below.
+
+
 ## Aevix 0.17.0: signed component installation
 
 On macOS ARM64 and Ubuntu 24.04 x86-64, use this single shell command:

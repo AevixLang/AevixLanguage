@@ -5,7 +5,10 @@ from unittest import TestCase
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
 
-from build_bundle import digest as bundle_digest, elf_dep, source_commit
+from build_bundle import (
+    TLS_ARCHIVES, TLS_INSTALL, TLS_NOTICE, digest as bundle_digest, elf_dep,
+    source_commit, stage_tls_provider,
+)
 from render_release import digest as launcher_digest
 
 
@@ -52,3 +55,38 @@ class ArchiveDigests(TestCase):
                 expected = hashlib.sha256(data).hexdigest()
                 self.assertEqual(bundle_digest(archive), expected)
                 self.assertEqual(launcher_digest(archive), expected)
+
+class TLSPayload(TestCase):
+    def test_feature_is_absent_when_not_configured(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            self.assertIsNone(stage_tls_provider(root / "absent", root / "stage", "", "", None))
+            self.assertFalse((root / "stage").exists())
+            with self.assertRaisesRegex(ValueError, "provider staging directory"):
+                stage_tls_provider(root / "absent", root / "stage", "3.5.0", "ab" * 32, None)
+
+    def test_explicit_notice_provenance_and_exact_archive_inventory(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            source, stage = root / "source", root / "stage"
+            source.mkdir()
+            notice = root / "LICENSE.txt"
+            notice.write_bytes(b"fixture public notice")
+            for name in TLS_ARCHIVES:
+                (source / name).write_bytes(b"!<arch>\n" + name.encode())
+            with self.assertRaisesRegex(ValueError, "requires --openssl-version"):
+                stage_tls_provider(source, stage, "3.5.0", "", notice)
+            (source / "unexpected.so").touch()
+            with self.assertRaisesRegex(ValueError, "exactly"):
+                stage_tls_provider(source, stage, "3.5.0", "ab" * 32, notice)
+            (source / "unexpected.so").unlink()
+            (source / TLS_ARCHIVES[0]).write_bytes(b"!<thin>\nunsafe")
+            with self.assertRaisesRegex(ValueError, "ordinary static archive"):
+                stage_tls_provider(source, stage, "3.5.0", "ab" * 32, notice)
+            (source / TLS_ARCHIVES[0]).write_bytes(b"!<arch>\nfixture")
+            payload = stage_tls_provider(source, stage, "3.5.0", "ab" * 32, notice)
+            self.assertEqual(payload["openssl_version"], "3.5.0")
+            self.assertEqual(payload["source_sha256"], "ab" * 32)
+            expected = {(TLS_INSTALL / name).as_posix() for name in TLS_ARCHIVES} | {TLS_NOTICE.as_posix()}
+            self.assertEqual(set(payload["files"]), expected)
+            self.assertEqual(payload["files"], {p: bundle_digest(stage / p) for p in expected})

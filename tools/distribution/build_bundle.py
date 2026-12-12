@@ -143,9 +143,88 @@ def digest(path):
         return digest.hexdigest()
 
 
+TLS_ARCHIVES = ("libaevix-tls.a", "libssl.a", "libcrypto.a")
+TLS_INSTALL = Path("libexec/aevix/tls")
+TLS_NOTICE = Path("share/aevix/licenses/OpenSSL.txt")
+TLS_ARCHIVE_LIMIT = 128 << 20
+TLS_NOTICE_LIMIT = 1 << 20
+
+
+def tls_input(path, limit, archive=False):
+    info = path.lstat() if path.exists() or path.is_symlink() else None
+    if info is None or not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+        raise ValueError(f"TLS input is not a bounded regular file: {path}")
+    if archive:
+        with path.open("rb") as stream:
+            if info.st_size <= 8 or stream.read(8) != b"!<arch>\n":
+                raise ValueError(f"TLS input is not a nonempty ordinary static archive: {path}")
+
+
+def stage_tls_provider(source, stage, version, upstream_sha256, license_path):
+    """Put explicit static link inputs in the signed versioned core."""
+    params = any((version, upstream_sha256, license_path))
+    if not source.exists() and not source.is_symlink() and not params:
+        return None
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError(f"TLS build requires a real provider staging directory: {source}")
+    if (not re.fullmatch(r"3\.[0-9]+\.[0-9]+", version) or
+            not re.fullmatch(r"[a-f0-9]{64}", upstream_sha256) or not license_path):
+        raise ValueError("TLS build requires --openssl-version, --openssl-source-sha256 and --openssl-license")
+    if set(path.name for path in source.iterdir()) != set(TLS_ARCHIVES):
+        raise ValueError("TLS staging must contain exactly the glue, ssl and crypto archives")
+    for name in TLS_ARCHIVES:
+        tls_input(source / name, TLS_ARCHIVE_LIMIT, archive=True)
+    tls_input(license_path, TLS_NOTICE_LIMIT)
+    hashes = {}
+    for name in TLS_ARCHIVES:
+        rel = TLS_INSTALL / name
+        copy(source / name, stage / rel)
+        (stage / rel).chmod(0o644)
+        hashes[rel.as_posix()] = digest(stage / rel)
+    if (stage / TLS_NOTICE).exists():
+        raise ValueError("OpenSSL notice was already staged")
+    copy(license_path, stage / TLS_NOTICE)
+    (stage / TLS_NOTICE).chmod(0o644)
+    hashes[TLS_NOTICE.as_posix()] = digest(stage / TLS_NOTICE)
+    return {"openssl_version": version, "source_sha256": upstream_sha256, "files": hashes}
+
+
 # Keep LLVM tools and their shared loader libraries together. Unpacking the
 # core and this component into one staging root reproduces the full layout.
 LLVM_COMPONENT_PATHS = ("libexec/aevix/lib", "libexec/aevix/llvm")
+
+
+UNICODE_ARCHIVE = Path("libexec/aevix/unicode/libaevix-unicode.a")
+UNICODE_NOTICE = Path("share/aevix/licenses/utf8proc-and-Unicode.txt")
+UNICODE_PROVENANCE = Path("share/aevix/licenses/utf8proc-provenance.json")
+UNICODE_FILES = ("utf8proc.c", "utf8proc.h", "utf8proc_data.c", "LICENSE.md")
+
+
+def stage_unicode_provider(vendor, archive, stage):
+    """Validate exact pinned Unicode source/documentation and stage static core input."""
+    metadata = json.loads((vendor / "provenance.json").read_text())
+    if (metadata["provider"], metadata["provider_version"], metadata["unicode_version"],
+            metadata["archive_sha256"]) != ("utf8proc", "2.11.3", "17.0.0",
+            "abfed50b6d4da51345713661370290f4f4747263ee73dc90356299dfc7990c78"):
+        raise ValueError("unexpected vendored Unicode version or provenance")
+    if set(metadata["files"]) != set(UNICODE_FILES):
+        raise ValueError("vendored Unicode inventory is incomplete")
+    for name in UNICODE_FILES:
+        if digest(vendor / name) != metadata["files"][name]:
+            raise ValueError(f"vendored Unicode provider SHA-256 mismatch: {name}")
+    try:
+        tls_input(archive, 4 << 20, archive=True)
+    except ValueError as exc:
+        raise ValueError(f"invalid Unicode provider archive: {exc}") from exc
+    inventory = {UNICODE_ARCHIVE: archive, UNICODE_NOTICE: vendor / "LICENSE.md",
+                 UNICODE_PROVENANCE: vendor / "provenance.json"}
+    for destination, source in inventory.items():
+        copy(source, stage / destination)
+        (stage / destination).chmod(0o644)
+    return {
+        **{key: metadata[key] for key in ("provider", "provider_version", "unicode_version", "archive_sha256")},
+        "files": {p.as_posix(): digest(stage / p) for p in inventory},
+    }
 
 
 def write_archive(archive, paths, choose=normalize):
@@ -244,6 +323,9 @@ def main():
     p.add_argument("--catalog-public-key", default="", metavar="HEX",
                    help="separate official Ed25519 catalog public key (64 lowercase hex characters)")
     p.add_argument("--split-output", type=Path, help="optionally emit unsigned core/LLVM component candidates")
+    p.add_argument("--openssl-version", default="", help="exact upstream OpenSSL 3 version for staged TLS")
+    p.add_argument("--openssl-source-sha256", default="", help="verified OpenSSL upstream source archive SHA-256")
+    p.add_argument("--openssl-license", type=Path, help="public OpenSSL notice matching the staged provider")
     a = p.parse_args()
     if a.catalog_public_key and not re.fullmatch(r"[a-f0-9]{64}", a.catalog_public_key):
         p.error("invalid catalog public key")
@@ -305,8 +387,21 @@ def main():
         shutil.copytree(ROOT / "stdlib", native / "stdlib")
         share = stage / "share" / "aevix"
         copy(ROOT / "examples" / "quick_start.aev", share / "examples" / "quick_start.aev")
-        (share / "install.json").write_text(
-            json.dumps({"schema": 1, "version": a.version, "target": target, "commit": commit}) + "\n")
+        install_metadata = {"schema": 1, "version": a.version, "target": target, "commit": commit}
+        try:
+            tls = stage_tls_provider(ROOT / "backend" / "build" / "tls", stage,
+                                     a.openssl_version, a.openssl_source_sha256, a.openssl_license)
+        except (OSError, ValueError) as exc:
+            p.error(str(exc))
+        if tls is not None:
+            install_metadata["tls"] = tls
+        try:
+            install_metadata["unicode"] = stage_unicode_provider(
+                ROOT / "backend" / "vendor" / "utf8proc",
+                ROOT / "backend" / "build" / "unicode" / "libaevix-unicode.a", stage)
+        except (OSError, ValueError, KeyError) as exc:
+            p.error(str(exc))
+        (share / "install.json").write_text(json.dumps(install_metadata, sort_keys=True) + "\n")
         notices = share / "licenses"
         copy(ROOT / "LICENSE", notices / "Aevix.txt")
         for entry in a.license:

@@ -11,6 +11,7 @@ version=$3 target=$4 full_sha=$5
 metadata="$assets/aevix-components-$target.json"
 read -r key signature < "$assets/ci-disposable-component-signature.txt"
 python=$(command -v python3)
+source_root=$(cd "$(dirname "$0")/../.." && pwd -P)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aevix-split-consumer.XXXXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
@@ -33,6 +34,12 @@ test "$("$cli" --version)" = "Aevix $version"
 test "$(cat "$prefix/lib/aevix/versions/$version/.archive-sha256")" = "$full_sha"
 printf 'import "std:math";\nprint 42;\n' > main.aev
 test "$("$cli" run main.aev)" = 42
+if [ "${AEVIX_EXPECT_TLS:-0}" = 1 ]; then
+    sh "$source_root/tools/distribution/check_tls_consumer.sh" "$cli" "$python" "$source_root"
+fi
+if [ "${AEVIX_EXPECT_UNICODE:-0}" = 1 ]; then
+    sh "$source_root/tools/distribution/check_unicode_consumer.sh" "$prefix" "$version" "$source_root"
+fi
 "$installer" component-plan "$@" > plan.json
 "$python" -c 'import json; d=json.load(open("plan.json")); assert not d["need_llvm"]'
 "$installer" stage-components "$@" --core "$core"

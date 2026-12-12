@@ -1,0 +1,30 @@
+import "std:url" as url;
+func want(result: Result<string,url.UrlIssue>, expected: string) {
+    match (result) {
+        case Result.Ok(bytes): { assert(bytes == expected); }
+        case Result.Err(error): { print error.code, error.position; exit(1); }
+    }
+}
+func reject(result: Result<string,url.UrlIssue>, code: url.UrlCode, at: int) {
+    match (result) {
+        case Result.Ok(value): { exit(2); }
+        case Result.Err(error): { assert(error.code == code); assert(error.position == at); }
+    }
+}
+want(url.encode_component("a/z +&=雪"), "a%2Fz%20%2B%26%3D%E9%9B%AA");
+want(url.decode_component("a%2fz%20%2b%26%3D%e9%9b%aa"), "a/z +&=雪");
+want(url.encode_query_value("x y+z"), "x+y%2Bz");
+want(url.decode_query_value("x+y%2Bz"), "x y+z");
+want(url.decode_component("x+y%2Bz"), "x+y+z");
+want(url.decode_component("%252F"), "%2F");
+want(url.encode_component("a-._~Z09"), "a-._~Z09");
+want(url.decode_component(""), "");
+reject(url.decode_component("x%"), url.UrlCode.IncompleteEscape, 1);
+reject(url.decode_component("x%0"), url.UrlCode.IncompleteEscape, 1);
+reject(url.decode_component("x%GG"), url.UrlCode.InvalidHex, 2);
+reject(url.decode_component("x%0G"), url.UrlCode.InvalidHex, 3);
+let bytes = new u8[2];
+bytes[0] = to_u8(0); bytes[1] = to_u8(255);
+want(url.encode_component(string_from_bytes(bytes, 2)), "%00%FF");
+want(url.decode_component("%00%ff"), string_from_bytes(bytes, 2));
+print "url ok";

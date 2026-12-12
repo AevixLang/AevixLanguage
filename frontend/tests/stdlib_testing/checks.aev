@@ -1,0 +1,27 @@
+import "std:testing" as tests;
+enum Problem { NotFound, BadPayload }
+let first = tests.test_tally();
+let other = tests.test_tally();
+let good = Result<int,Problem>.Ok(1);
+let missing = Result<int,Problem>.Err(Problem.NotFound);
+assert(tests.test_check_ok<int,Problem>(ref first, "reader", good));
+assert(tests.test_check_err<int,Problem>(ref first, "missing", missing));
+assert(!tests.test_check_ok<int,Problem>(ref first, "reader unsuccessful", missing));
+assert(!tests.test_check_err<int,Problem>(ref first, "unexpected success", good));
+assert(tests.test_check(ref first, "truth", true));
+assert(!tests.test_check(ref first, "spoof\nERROR\t", false));
+let pair = new u8[2];
+pair[0] = to_u8(0);
+pair[1] = to_u8(255);
+let observed = string_from_bytes(pair, 2);
+pair[1] = to_u8(254);
+let expected = string_from_bytes(pair, 2);
+assert(tests.test_check_bytes(ref first, "exact bytes", observed, observed));
+assert(!tests.test_check_bytes(ref first, "different byte", observed, expected));
+assert(!tests.test_check_bytes(ref first, "prefix", observed, string_from_bytes(pair, 1)));
+assert(tests.test_status(first) == 1);
+assert(tests.test_status(other) == 0);
+assert(tests.test_check(ref other, "second tally", true));
+assert(tests.test_finish(ref other) == 0);
+assert(stdout_put("test-data\n"));
+exit(tests.test_finish(ref first));

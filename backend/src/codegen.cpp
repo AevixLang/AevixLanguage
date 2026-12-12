@@ -1222,6 +1222,9 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             return std::string(fixed);
         static const std::map<std::string, std::string> builtin_returns = {
             {"time_monotonic_ns", "i64"}, {"time_sleep_ns", "int"},
+            {"time_realtime_raw", "string"},
+            {"math_sadd_overflow_raw", "bool"}, {"math_smul_overflow_raw", "bool"},
+            {"math_fma_raw", "float"},
             {"task_pair_i64", "int"},
             {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"}, {"task_pool_close", "int"},
             {"len", "int"}, {"argc", "int"}, {"arg", "string"}, {"read", "string"},
@@ -1229,9 +1232,44 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
+            {"entropy_bytes_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
+            {"process_spawn_raw", "string"},
+            {"process_wait_raw", "string"},
+            {"process_release_raw", "string"},
+            {"net_tcp_listen_loopback_raw", "int"},
+            {"net_tcp_listen_literal_raw", "int"},
+            {"net_tcp_local_port_raw", "int"},
+            {"net_tcp_connect_literal_raw", "int"},
+            {"net_tcp_accept_raw", "int"},
+            {"net_tcp_close_raw", "int"},
+            {"net_tcp_receive_raw", "string"},
+            {"net_tcp_send_raw", "int"},
+            {"tls_context_raw", "int"},
+            {"tls_context_close_raw", "int"},
+            {"tls_accept_raw", "int"},
+            {"tls_session_close_raw", "int"},
+            {"tls_receive_raw", "string"},
+            {"tls_send_raw", "int"},
+            {"udp_bind_raw", "int"},
+            {"udp_local_raw", "string"},
+            {"udp_close_raw", "int"},
+            {"udp_send_raw", "int"},
+            {"udp_receive_raw", "string"},
+            {"dns_resolve_raw", "string"},
+            {"https_get_raw", "string"},
+            {"https_request_raw", "string"},
+            {"fs_path_raw", "string"},
+            {"hash_digest_raw", "string"},
+            {"gzip_transform_raw", "string"},
+            {"unicode_transform_raw", "string"},
+            {"zip_payload_raw", "string"},
+            {"archive_stage_begin_raw", "int"},
+            {"archive_stage_write_raw", "int"},
+            {"archive_stage_commit_raw", "int"},
+            {"archive_stage_discard_raw", "int"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -1260,6 +1298,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
     if (auto sub = std::dynamic_pointer_cast<Sub>(e)) return common_numeric_name(expr_type_name(sub->left), expr_type_name(sub->right));
     if (auto mul = std::dynamic_pointer_cast<Mul>(e)) return common_numeric_name(expr_type_name(mul->left), expr_type_name(mul->right));
     if (auto div = std::dynamic_pointer_cast<Div>(e)) return common_numeric_name(expr_type_name(div->left), expr_type_name(div->right));
+    if (auto mod = std::dynamic_pointer_cast<Mod>(e)) return common_numeric_name(expr_type_name(mod->left), expr_type_name(mod->right));
     if (std::dynamic_pointer_cast<CmpOp>(e)) return "bool";
     if (std::dynamic_pointer_cast<And>(e)) return "bool";
     if (std::dynamic_pointer_cast<Or>(e)) return "bool";
@@ -2239,9 +2278,23 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
 
         if (const auto fixed = aevix::fixed_conversion_target(call->callee); !fixed.empty()) {
             if (call->args.size() != 1) error(call->callee + "() expects one argument");
-            auto* number = generate_expr(call->args[0]);
+            const auto& argument = call->args[0];
+            const auto negative = std::dynamic_pointer_cast<Neg>(argument);
+            const auto integer = std::dynamic_pointer_cast<Number>(negative ? negative->value : argument);
+            llvm::Value* number;
+            auto source = expr_type_name(argument);
+            if (integer) {
+                // A fixed conversion supplies the context for an integer
+                // literal. Preserve its full signed magnitude until the
+                // existing conversion and bounds checks choose the width.
+                auto magnitude = llvm::APInt(128, integer->value);
+                if (negative) magnitude = -magnitude;
+                number = builder->getInt(magnitude);
+                source = "i64";  // signed interpretation of the widened constant
+            } else {
+                number = generate_expr(argument);
+            }
             if (!number) return nullptr;
-            const auto source = expr_type_name(call->args[0]);
             const std::string dest(fixed);
             if (dest == "u8" || dest == "i64") {
                 // Preserve legacy integer-only casts with integer bit semantics.
@@ -2302,26 +2355,399 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 
-        if (call->callee == "process_capture_raw") {
-            if (call->args.size() != 4) error("process_capture_raw() has invalid arity");
-            auto* filename = coerce_expr_to(call->args[0], "string");
-            auto* args = coerce_expr_to(call->args[1], "string[]");
-            auto* timeout = generate_expr(call->args[2]);
-            auto* limit = generate_expr(call->args[3]);
-            if (!filename || !args || !timeout || !limit) return nullptr;
+        if (call->callee == "net_tcp_listen_loopback_raw" ||
+            call->callee == "net_tcp_listen_literal_raw" ||
+            call->callee == "net_tcp_local_port_raw" ||
+            call->callee == "net_tcp_connect_literal_raw" ||
+            call->callee == "net_tcp_accept_raw" ||
+            call->callee == "net_tcp_close_raw" ||
+            call->callee == "net_tcp_receive_raw" ||
+            call->callee == "net_tcp_send_raw") {
+            auto* pty = llvm::PointerType::getUnqual(*context);
+            auto* i32 = builder->getInt32Ty();
+            auto* void_type = builder->getVoidTy();
+            std::vector<llvm::Value*> args;
+            const bool with_string = call->callee == "net_tcp_connect_literal_raw" ||
+                call->callee == "net_tcp_listen_literal_raw" || call->callee == "net_tcp_send_raw";
+            size_t count = 3;
+            if (call->callee == "net_tcp_connect_literal_raw" || call->callee == "net_tcp_listen_literal_raw") count = 4;
+            if (call->callee == "net_tcp_local_port_raw") count = 1;
+            if (call->callee == "net_tcp_close_raw" || call->callee == "net_tcp_accept_raw") count = 2;
+            if (call->args.size() != count) error("TCP runtime argument count does not match the ABI");
+            for (size_t i = 0; i < call->args.size(); ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (with_string && i == 1) {
+                    if (!is_string_slice(value->getType())) error("TCP runtime requires a byte string");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("TCP runtime requires int arguments");
+                    args.push_back(value);
+                }
+            }
+            const bool receive = call->callee == "net_tcp_receive_raw";
+            llvm::Value* out_ptr = nullptr;
+            llvm::Value* out_len = nullptr;
+            if (receive) {
+                out_ptr = create_alloca(pty, nullptr, "net.read.ptr");
+                out_len = create_alloca(i32, nullptr, "net.read.len");
+                args.push_back(out_ptr);
+                args.push_back(out_len);
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(receive ? void_type : i32, signature, false));
+            auto* native_result = builder->CreateCall(callee, args);
+            if (!receive) return native_result;
+            return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
+        }
+
+        if (call->callee == "archive_stage_begin_raw" || call->callee == "archive_stage_write_raw" ||
+            call->callee == "archive_stage_commit_raw" || call->callee == "archive_stage_discard_raw") {
+            const bool begin = call->callee == "archive_stage_begin_raw";
+            const bool write = call->callee == "archive_stage_write_raw";
+            const std::size_t count = begin ? 2 : (write ? 6 : 1);
+            if (call->args.size() != count) error("restore stage has invalid arity");
+            auto* i32 = builder->getInt32Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (begin || (write && (i == 1 || i == 2))) {
+                    if (!is_string_slice(value->getType())) error("restore stage requires byte strings");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("restore stage requires int arguments");
+                    args.push_back(value);
+                }
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto native = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(i32, signature, false));
+            return builder->CreateCall(native, args);
+        }
+        if (call->callee == "zip_payload_raw") {
+            if (call->args.size() != 6) error("zip_payload_raw() has invalid arity");
+            auto* input = coerce_expr_to(call->args[0], "string");
+            if (!input) return nullptr;
             auto* ptr = builder->getPtrTy();
             auto* i32 = builder->getInt32Ty();
-            if (!is_string_slice(filename->getType()) ||
-                args->getType() != slice_type_for("string[]") ||
-                timeout->getType() != i32 || limit->getType() != i32)
-                error("process capture arguments do not match the runtime ABI");
+            if (!is_string_slice(input->getType())) error("ZIP runtime requires a byte string");
+            std::vector<llvm::Value*> args = {builder->CreateExtractValue(input, 0), builder->CreateExtractValue(input, 1)};
+            for (size_t i = 1; i < 6; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (value->getType() != i32) error("ZIP runtime requires 32-bit integers");
+                args.push_back(value);
+            }
+            auto* result_data = create_alloca(ptr, nullptr, "zip.member.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "zip.member.size");
+            args.push_back(result_data);
+            args.push_back(result_size);
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto decode = module->getOrInsertFunction("__aevix_zip_payload_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), signature, false));
+            builder->CreateCall(decode, args);
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "unicode_transform_raw") {
+            if (call->args.size() != 2) error("unicode_transform_raw() has invalid arity");
+            auto* bytes = coerce_expr_to(call->args[0], "string");
+            auto* op = generate_expr(call->args[1]);
+            if (!bytes || !op) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(bytes->getType()) || op->getType() != i32)
+                error("Unicode arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "unicode.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "unicode.result.size");
+            auto transform = module->getOrInsertFunction("__aevix_unicode_transform_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(transform, {builder->CreateExtractValue(bytes, 0),
+                builder->CreateExtractValue(bytes, 1), op, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "fs_path_raw") {
+            if (call->args.size() != 2) error("fs_path_raw() has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* selector = generate_expr(call->args[0]);
+            if (!selector) return nullptr;
+            if (selector->getType() != i32) error("native selector must be int");
+            std::vector<llvm::Value*> args{selector};
+            for (std::size_t i = 1; i < 2; ++i) {
+                auto* bytes = coerce_expr_to(call->args[i], "string");
+                if (!bytes) return nullptr;
+                if (!is_string_slice(bytes->getType())) error("native operation requires a byte string");
+                args.push_back(builder->CreateExtractValue(bytes, 0));
+                args.push_back(builder->CreateExtractValue(bytes, 1));
+            }
+            auto* result_data = create_alloca(pty, nullptr, "fs.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "fs.result.size");
+            args.push_back(result_data);
+            args.push_back(result_size);
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto native = module->getOrInsertFunction("__aevix_fs_path_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), signature, false));
+            builder->CreateCall(native, args);
+            return make_string_slice(builder->CreateLoad(pty, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "hash_digest_raw") {
+            if (call->args.size() != 3) error("hash_digest_raw() has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* selector = generate_expr(call->args[0]);
+            if (!selector) return nullptr;
+            if (selector->getType() != i32) error("native selector must be int");
+            std::vector<llvm::Value*> args{selector};
+            for (std::size_t i = 1; i < 3; ++i) {
+                auto* bytes = coerce_expr_to(call->args[i], "string");
+                if (!bytes) return nullptr;
+                if (!is_string_slice(bytes->getType())) error("native operation requires a byte string");
+                args.push_back(builder->CreateExtractValue(bytes, 0));
+                args.push_back(builder->CreateExtractValue(bytes, 1));
+            }
+            auto* result_data = create_alloca(pty, nullptr, "hash.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "hash.result.size");
+            args.push_back(result_data);
+            args.push_back(result_size);
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto native = module->getOrInsertFunction("__aevix_hash_digest_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), signature, false));
+            builder->CreateCall(native, args);
+            return make_string_slice(builder->CreateLoad(pty, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "gzip_transform_raw") {
+            if (call->args.size() != 3) error("gzip_transform_raw() has invalid arity");
+            auto* bytes = coerce_expr_to(call->args[0], "string");
+            auto* cap = generate_expr(call->args[1]);
+            auto* mode = generate_expr(call->args[2]);
+            if (!bytes || !cap || !mode) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(bytes->getType()) || cap->getType() != i32 || mode->getType() != i32)
+                error("gzip arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "gzip.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "gzip.result.size");
+            auto transform = module->getOrInsertFunction("__aevix_gzip_transform_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(transform, {builder->CreateExtractValue(bytes, 0),
+                builder->CreateExtractValue(bytes, 1), cap, mode, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "entropy_bytes_raw") {
+            if (call->args.size() != 1) error("entropy_bytes_raw() expects one argument");
+            auto* count = generate_expr(call->args[0]);
+            if (!count) return nullptr;
+            if (count->getType() != builder->getInt32Ty()) error("entropy_bytes_raw() count must be int or i32");
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* data = create_alloca(ptr, nullptr, "entropy.result.ptr");
+            auto* length = create_alloca(i32, nullptr, "entropy.result.size");
+            auto read = module->getOrInsertFunction("__aevix_entropy_bytes_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {i32, ptr, ptr}, false));
+            // An observable OS read: no readonly, readnone or speculatable attributes.
+            builder->CreateCall(read, {count, data, length});
+            return make_string_slice(builder->CreateLoad(ptr, data),
+                                     builder->CreateLoad(i32, length));
+        }
+
+        if (call->callee == "tls_context_raw" || call->callee == "tls_context_close_raw" ||
+            call->callee == "tls_accept_raw" || call->callee == "tls_session_close_raw" ||
+            call->callee == "tls_receive_raw" || call->callee == "tls_send_raw") {
+            const bool context = call->callee == "tls_context_raw";
+            const bool receive = call->callee == "tls_receive_raw";
+            size_t count = 3;
+            if (context || call->callee == "tls_session_close_raw") count = 2;
+            if (call->callee == "tls_context_close_raw") count = 1;
+            if (call->args.size() != count) error("TLS runtime has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (context || (call->callee == "tls_send_raw" && i == 1)) {
+                    if (!is_string_slice(value->getType())) error("TLS runtime requires byte strings");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("TLS runtime requires int arguments");
+                    args.push_back(value);
+                }
+            }
+            llvm::Value* out_ptr = nullptr;
+            llvm::Value* out_len = nullptr;
+            if (receive) {
+                out_ptr = create_alloca(pty, nullptr, "tls.read.ptr");
+                out_len = create_alloca(i32, nullptr, "tls.read.len");
+                args.push_back(out_ptr);
+                args.push_back(out_len);
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(receive ? builder->getVoidTy() : i32, signature, false));
+            auto* result = builder->CreateCall(callee, args);
+            if (!receive) return result;
+            return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
+        }
+        if (call->callee == "https_request_raw") {
+            if (call->args.size() != 6) error("https_request_raw() has invalid arity");
+            auto* method = generate_expr(call->args[0]);
+            auto* url = coerce_expr_to(call->args[1], "string");
+            auto* ca = coerce_expr_to(call->args[2], "string");
+            auto* body = coerce_expr_to(call->args[3], "string");
+            auto* timeout = generate_expr(call->args[4]);
+            auto* cap = generate_expr(call->args[5]);
+            if (!method || !url || !ca || !body || !timeout || !cap) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (method->getType() != i32 || !is_string_slice(url->getType()) ||
+                !is_string_slice(ca->getType()) || !is_string_slice(body->getType()) ||
+                timeout->getType() != i32 || cap->getType() != i32)
+                error("HTTPS request arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "https.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "https.result.size");
+            auto native_request = module->getOrInsertFunction("__aevix_https_request_raw",
+                llvm::FunctionType::get(builder->getVoidTy(),
+                    {i32, ptr, i32, ptr, i32, ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(native_request, {method, builder->CreateExtractValue(url, 0),
+                builder->CreateExtractValue(url, 1), builder->CreateExtractValue(ca, 0),
+                builder->CreateExtractValue(ca, 1), builder->CreateExtractValue(body, 0),
+                builder->CreateExtractValue(body, 1), timeout, cap, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "udp_bind_raw" || call->callee == "udp_send_raw" ||
+            call->callee == "udp_receive_raw" || call->callee == "udp_local_raw" ||
+            call->callee == "udp_close_raw") {
+            const bool bind = call->callee == "udp_bind_raw";
+            const bool send = call->callee == "udp_send_raw";
+            const bool receive = call->callee == "udp_receive_raw";
+            const bool wants_blob = receive || call->callee == "udp_local_raw";
+            const size_t count = bind ? 4 : (send ? 7 : (receive ? 3 : 1));
+            if (call->args.size() != count) error("UDP runtime has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if ((bind && i == 1) || (send && (i == 2 || i == 5))) {
+                    if (!is_string_slice(value->getType())) error("UDP runtime requires byte strings");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("UDP runtime requires 32-bit integer arguments");
+                    args.push_back(value);
+                }
+            }
+            llvm::Value* out_ptr = nullptr;
+            llvm::Value* out_len = nullptr;
+            if (wants_blob) {
+                out_ptr = create_alloca(pty, nullptr, "udp.read.ptr");
+                out_len = create_alloca(i32, nullptr, "udp.read.len");
+                args.push_back(out_ptr);
+                args.push_back(out_len);
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(wants_blob ? builder->getVoidTy() : i32, signature, false));
+            auto* result = builder->CreateCall(callee, args);
+            if (!wants_blob) return result;
+            return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
+        }
+        if (call->callee == "dns_resolve_raw") {
+            if (call->args.size() != 3) error("dns_resolve_raw() has invalid arity");
+            auto* host = coerce_expr_to(call->args[0], "string");
+            auto* family = generate_expr(call->args[1]);
+            auto* timeout = generate_expr(call->args[2]);
+            if (!host || !family || !timeout) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(host->getType()) || family->getType() != i32 || timeout->getType() != i32)
+                error("DNS arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "dns.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "dns.result.size");
+            auto resolve = module->getOrInsertFunction("__aevix_dns_resolve_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(resolve, {builder->CreateExtractValue(host, 0),
+                builder->CreateExtractValue(host, 1), family, timeout, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data), builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "https_get_raw") {
+            if (call->args.size() != 4) error("https_get_raw() has invalid arity");
+            auto* url = coerce_expr_to(call->args[0], "string");
+            auto* ca = coerce_expr_to(call->args[1], "string");
+            auto* timeout = generate_expr(call->args[2]);
+            auto* cap = generate_expr(call->args[3]);
+            if (!url || !ca || !timeout || !cap) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(url->getType()) || !is_string_slice(ca->getType()) ||
+                timeout->getType() != i32 || cap->getType() != i32)
+                error("HTTPS arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "https.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "https.result.size");
+            auto native_get = module->getOrInsertFunction("__aevix_https_get_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(native_get, {builder->CreateExtractValue(url, 0),
+                builder->CreateExtractValue(url, 1), builder->CreateExtractValue(ca, 0),
+                builder->CreateExtractValue(ca, 1), timeout, cap, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "process_capture_raw" || call->callee == "process_spawn_raw" ||
+            call->callee == "process_wait_raw" || call->callee == "process_release_raw") {
+            const bool capture = call->callee == "process_capture_raw";
+            const bool spawn = call->callee == "process_spawn_raw";
+            const bool wait = call->callee == "process_wait_raw";
+            const auto arity = capture ? 4u : (spawn || wait ? 2u : 1u);
+            if (call->args.size() != arity) error(call->callee + "() has invalid arity");
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            std::vector<llvm::Value*> args;
+            if (capture || spawn) {
+                auto* filename = coerce_expr_to(call->args[0], "string");
+                auto* argv = coerce_expr_to(call->args[1], "string[]");
+                if (!filename || !argv) return nullptr;
+                if (!is_string_slice(filename->getType()) || argv->getType() != slice_type_for("string[]"))
+                    error("process arguments do not match the runtime ABI");
+                args = {builder->CreateExtractValue(filename, 0), builder->CreateExtractValue(filename, 1),
+                        builder->CreateExtractValue(argv, 0), builder->CreateExtractValue(argv, 1)};
+            }
+            for (std::size_t i = (capture || spawn ? 2u : 0u); i < arity; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (value->getType() != i32) error("process arguments do not match the runtime ABI");
+                args.push_back(value);
+            }
             auto* result_data = create_alloca(ptr, nullptr, "process.result.ptr");
             auto* result_size = create_alloca(i32, nullptr, "process.result.size");
-            auto native_capture = module->getOrInsertFunction("__aevix_process_capture_blob",
-                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, ptr, i32, i32, i32, ptr, ptr}, false));
-            builder->CreateCall(native_capture, {builder->CreateExtractValue(filename, 0),
-                builder->CreateExtractValue(filename, 1), builder->CreateExtractValue(args, 0),
-                builder->CreateExtractValue(args, 1), timeout, limit, result_data, result_size});
+            args.push_back(result_data);
+            args.push_back(result_size);
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            const char* symbol = capture ? "__aevix_process_capture_blob" : spawn ? "__aevix_process_spawn_blob" :
+                                 wait ? "__aevix_process_wait_blob" : "__aevix_process_release_blob";
+            // Leave all process calls effectful: waiting can reap, and release consumes the handle.
+            auto native = module->getOrInsertFunction(symbol,
+                llvm::FunctionType::get(builder->getVoidTy(), signature, false));
+            builder->CreateCall(native, args);
             return make_string_slice(builder->CreateLoad(ptr, result_data),
                                      builder->CreateLoad(i32, result_size));
         }
@@ -2384,6 +2810,47 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             else if (call->callee == "ceil") iid = llvm::Intrinsic::ceil;
             f = llvm::Intrinsic::getOrInsertDeclaration(module.get(), iid, {builder->getDoubleTy()});
             return builder->CreateCall(f, {av}, call->callee);
+        }
+
+        if (call->callee == "math_sadd_overflow_raw" || call->callee == "math_smul_overflow_raw") {
+            if (call->args.size() != 2) error("checked math intrinsic expects two i64 arguments");
+            auto* lhs = generate_expr(call->args[0]);
+            auto* rhs = generate_expr(call->args[1]);
+            if (!lhs || !rhs) return nullptr;
+            auto* i64 = builder->getInt64Ty();
+            if (lhs->getType() != i64 || rhs->getType() != i64) error("checked math arguments must be i64");
+            auto id = call->callee == "math_sadd_overflow_raw"
+                ? llvm::Intrinsic::sadd_with_overflow : llvm::Intrinsic::smul_with_overflow;
+            auto* fn = llvm::Intrinsic::getOrInsertDeclaration(module.get(), id, {i64});
+            auto* pair = builder->CreateCall(fn, {lhs, rhs});
+            return builder->CreateExtractValue(pair, 1, "math.overflow");
+        }
+        if (call->callee == "math_fma_raw") {
+            if (call->args.size() != 3) error("fused multiply-add expects three floating-point arguments");
+            auto* f64 = builder->getDoubleTy();
+            std::vector<llvm::Value*> args;
+            for (const auto& arg : call->args) {
+                auto* value = generate_expr(arg);
+                if (!value) return nullptr;
+                if (value->getType()->isFloatTy()) value = builder->CreateFPExt(value, f64);
+                if (value->getType() != f64) error("fused multiply-add requires floating-point arguments");
+                args.push_back(value);
+            }
+            auto* fn = llvm::Intrinsic::getOrInsertDeclaration(module.get(), llvm::Intrinsic::fma, {f64});
+            return builder->CreateCall(fn, args, "math.fma");
+        }
+        if (call->callee == "time_realtime_raw") {
+            if (!call->args.empty()) error("time_realtime_raw() expects no arguments");
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* data = create_alloca(ptr, nullptr, "wallclock.result.ptr");
+            auto* length = create_alloca(i32, nullptr, "wallclock.result.size");
+            auto read = module->getOrInsertFunction("__aevix_time_realtime_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, ptr}, false));
+            // An observable OS read: no readonly, readnone or speculatable attributes.
+            builder->CreateCall(read, {data, length});
+            return make_string_slice(builder->CreateLoad(ptr, data),
+                                     builder->CreateLoad(i32, length));
         }
 
         if (call->callee == "time_monotonic_ns" || call->callee == "time_sleep_ns") {
@@ -4450,7 +4917,10 @@ void CodeGenerator::declare_func(const FuncDecl& fd) {
     if (!ret_ty) ret_ty = builder->getVoidTy();
 
     auto func_type = llvm::FunctionType::get(ret_ty, param_types, false);
-    auto func = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, fd.name, module.get());
+    // Source functions are not C exports. Keep their linker names out of
+    // libc and native archive namespaces even when source names overlap.
+    auto func = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage,
+                                       "__aevix_user_" + fd.name, module.get());
     functions[fd.name] = func;
     func_params_[fd.name] = fd.params;
     return_type_names_[fd.name] = fd.return_type;
@@ -4698,7 +5168,7 @@ void CodeGenerator::generate_program(const Program& program,
     for (const auto& declaration : native) {
         const auto& name = declaration.first;
         const auto& signature = declaration.second;
-        if (module->getNamedValue(name) || struct_types.count(name) || enum_variants_.count(name) ||
+        if (module->getNamedValue(name) || functions.count(name) || struct_types.count(name) || enum_variants_.count(name) ||
             aevix::reserved_native_symbol(name)) {
             error("native symbol '" + name + "' conflicts with an existing declaration");
         }
@@ -4714,7 +5184,7 @@ void CodeGenerator::generate_program(const Program& program,
         native_functions_.insert(name);
     }
     builder->SetInsertPoint(main_entry_block);
-    if (debug_info_) debug_function(main_func, current_file, 1);
+    if (debug_info_) debug_function(main_func, "main", current_file, 1);
     // Persist argc/argv for argc()/arg() anywhere in the program.
     builder->CreateStore(main_func->getArg(0), argc_global);
     builder->CreateStore(main_func->getArg(1), argv_global);
@@ -4742,7 +5212,8 @@ void CodeGenerator::generate_program(const Program& program,
         if (stmt->kind != Stmt::Kind::FuncDecl || !stmt->func_decl) continue;
         if (debug_info_) {
             debug_source_ = debug_sources_.at(i);
-            debug_function(functions.at(stmt->func_decl->name), debug_source_, std::max(stmt->line, 1));
+            debug_function(functions.at(stmt->func_decl->name), stmt->func_decl->name,
+                           debug_source_, std::max(stmt->line, 1));
         }
         generate_func_decl(*stmt->func_decl);
     }

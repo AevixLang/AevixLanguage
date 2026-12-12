@@ -1,0 +1,27 @@
+import "std:dns" as dns;
+
+let v4 = dns.resolve("127.0.0.1", 0, 0);
+assert(v4.code == dns.DnsCode.None && v4.count == 1);
+assert(v4.addresses[0].family == 4 && v4.addresses[0].text == "127.0.0.1" && v4.addresses[0].scope == to_u32(0));
+let v6 = dns.resolve("::1", 6, 0);
+assert(v6.code == dns.DnsCode.None && v6.count == 1);
+assert(v6.addresses[0].family == 6 && v6.addresses[0].text == "::1" && v6.addresses[0].scope == to_u32(0));
+let other = dns.resolve("::1", 4, 0);
+assert(other.code == dns.DnsCode.NotFound && other.count == 0);
+let timedout = dns.resolve("localhost", 4, 0);
+assert(timedout.code == dns.DnsCode.TimedOut && timedout.count == 0);
+let invalid = dns.resolve("127.000.0.1", 0, 1000);
+assert(invalid.code == dns.DnsCode.InvalidArgument && invalid.count == 0);
+let scope = dns.resolve("fe80::1%1", 6, 0);
+assert(scope.code == dns.DnsCode.InvalidArgument && scope.count == 0);
+let local = dns.resolve("localhost", 4, 1000);
+assert(local.code == dns.DnsCode.None && local.count > 0 && local.count <= 16);
+let found = false;
+let k = 0;
+while (k < local.count) {
+    assert(local.addresses[k].family == 4);
+    if (local.addresses[k].text == "127.0.0.1") { found = true; }
+    k += 1;
+}
+assert(found);
+print "dns local ok";

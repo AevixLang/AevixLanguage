@@ -1,0 +1,44 @@
+import "std:xml" as xml;
+
+func result(value: Result<string, xml.XmlIssue>): string {
+    match (value) {
+        case Result.Ok(text): { return text; }
+        case Result.Err(issue): { print issue.code, issue.position; exit(1); }
+    }
+    return "";
+}
+func rejects(value: Result<string, xml.XmlIssue>, code: xml.XmlCode) {
+    match (value) {
+        case Result.Ok(text): { exit(2); }
+        case Result.Err(issue): { assert(issue.code == code); }
+    }
+}
+
+assert(result(xml.escape_text("&<>\r\n🙂")) == "&amp;&lt;&gt;&#13;\n🙂");
+assert(result(xml.escape_attribute("&<>\"'\t\n\r")) == "&amp;&lt;&gt;&quot;&apos;&#9;&#10;&#13;");
+assert(result(xml.start_element("名")) == "<名>");
+assert(result(xml.end_element("名")) == "</名>");
+assert(result(xml.empty_element("名")) == "<名/>");
+rejects(xml.start_element("x injected='yes'"), xml.XmlCode.InvalidName);
+rejects(xml.text_element("1no", "x"), xml.XmlCode.InvalidName);
+
+let bad = new u8[1];
+bad[0] = to_u8(1);
+rejects(xml.escape_attribute(string_from_bytes(bad, 1)), xml.XmlCode.InvalidCharacter);
+bad[0] = to_u8(255);
+rejects(xml.escape_text(string_from_bytes(bad, 1)), xml.XmlCode.InvalidUtf8);
+
+let large = new u8[220000];
+let i = 0;
+while (i < len(large)) { large[i] = to_u8(38); i += 1; }
+rejects(xml.escape_text(string_from_bytes(large, len(large))), xml.XmlCode.OutputTooLarge);
+let too_long = new u8[xml.max_bytes() + 1];
+let limited = xml.reader(string_from_bytes(too_long, len(too_long)));
+match (xml.read_event(ref limited)) {
+    case Result.Err(issue): { assert(issue.code == xml.XmlCode.InputTooLarge && issue.position == xml.max_bytes()); }
+    case Result.Ok(event): { exit(3); }
+}
+
+let a = result(xml.write_attribute("a", "名&<>\"'\t\n\r"));
+let child = result(xml.text_element("子", "hello & <雪>\r🙂"));
+assert(stdout_put("<root" + a + ">" + child + result(xml.empty_element("empty")) + "</root>\n"));

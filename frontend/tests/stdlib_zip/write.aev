@@ -1,0 +1,94 @@
+import "std:zip" as zip;
+import "std:io" as io;
+
+func encode(items: zip.Member[], cap: int): string {
+    match (zip.write_archive(items, cap)) {
+        case Result.Ok(bytes): { return bytes; }
+        case Result.Err(issue): {
+            print "unexpected ZIP writer error", issue.code, issue.position;
+            exit(2);
+        }
+    }
+    return "";
+}
+
+func reject(items: zip.Member[], cap: int, code: zip.ZipCode, at: int) {
+    match (zip.write_archive(items, cap)) {
+        case Result.Ok(bytes): { exit(3); }
+        case Result.Err(issue): {
+            assert(issue.code == code);
+            assert(issue.position == at);
+        }
+    }
+}
+
+func check_reader(bytes: string): Result<int, zip.ZipIssue> {
+    let dir = zip.open_directory(bytes)?;
+    assert(dir.entries == 4);
+    let at = dir.start;
+    let first = zip.read_entry(bytes, dir, at, zip.write_payload_limit())?;
+    assert(first.directory && first.name == "отчёты" && first.expanded == 0);
+    let second = zip.read_entry(bytes, dir, first.next, zip.write_payload_limit())?;
+    assert(!second.directory && second.name == "отчёты/numbers.txt" && second.method == 0);
+    let expected_crc: u32 = 3421780262;
+    assert(second.crc32 == expected_crc);
+    assert(substr(bytes, second.data_start, second.expanded) == "123456789");
+    let third = zip.read_entry(bytes, dir, second.next, zip.write_payload_limit())?;
+    assert(third.expanded == 5 && byte_at(bytes, third.data_start + 1) == 0);
+    let last = zip.read_entry(bytes, dir, third.next, zip.write_payload_limit())?;
+    assert(last.next == dir.end && !last.directory && last.expanded == 0);
+    return Result<int, zip.ZipIssue>.Ok(dir.entries);
+}
+
+let raw = new u8[5];
+raw[0] = to_u8(65);
+raw[1] = to_u8(0);
+raw[2] = to_u8(255);
+raw[3] = to_u8(128);
+raw[4] = to_u8(10);
+let members: zip.Member[] = [
+    zip.Member { "отчёты", "", true },
+    zip.Member { "отчёты/numbers.txt", "123456789", false },
+    zip.Member { "raw.bin", string_from_bytes(raw, 5), false },
+    zip.Member { "empty", "", false }
+];
+let empty: zip.Member[] = [];
+let archive = encode(members, 4096);
+assert(archive == encode(members, len(archive)));
+match (check_reader(archive)) {
+    case Result.Ok(count): { assert(count == 4); }
+    case Result.Err(issue): { exit(4); }
+}
+assert(io.write_file(arg(0), archive));
+assert(io.write_file(arg(1), encode(empty, 22)));
+
+reject(empty, 21, zip.ZipCode.Limit, 0);
+reject(empty, zip.archive_limit() + 1, zip.ZipCode.Limit, 0);
+reject(members, len(archive) - 1, zip.ZipCode.Limit, 3);
+
+let bad: zip.Member[] = [zip.Member { "../escape", "", false }];
+reject(bad, 4096, zip.ZipCode.Path, 0);
+bad[0] = zip.Member { "/abs", "", false };
+reject(bad, 4096, zip.ZipCode.Path, 0);
+bad[0] = zip.Member { "a//b", "", false };
+reject(bad, 4096, zip.ZipCode.Path, 0);
+bad[0] = zip.Member { "a", "not empty", true };
+reject(bad, 4096, zip.ZipCode.Path, 0);
+bad[0] = zip.Member { string_from_bytes(raw, 5), "", false };
+reject(bad, 4096, zip.ZipCode.Path, 0);
+let malformed = new u8[2];
+malformed[0] = to_u8(192);
+malformed[1] = to_u8(175);
+bad[0] = zip.Member { string_from_bytes(malformed, 2), "", false };
+reject(bad, 4096, zip.ZipCode.Path, 0);
+let dup: zip.Member[] = [zip.Member { "double", "", true }, zip.Member { "double", "", true }];
+reject(dup, 4096, zip.ZipCode.Path, 1);
+dup[0] = zip.Member { "file", "", false };
+dup[1] = zip.Member { "file/child", "", false };
+reject(dup, 4096, zip.ZipCode.Path, 1);
+dup[0] = zip.Member { "file/child", "", false };
+dup[1] = zip.Member { "file", "", false };
+reject(dup, 4096, zip.ZipCode.Path, 1);
+dup[1] = zip.Member { "file", "", true };
+assert(len(encode(dup, 4096)) > 22);
+print "zip writer ok";

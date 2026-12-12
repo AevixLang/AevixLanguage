@@ -1,0 +1,64 @@
+import "std:stream" as st;
+import "std:io" as io;
+
+func copy_success(path: string, data: string): Result<bool, int> {
+    match (io.begin_atomic_output(path)) {
+        case Result.Ok(file): {
+            defer io.discard_output_on_exit(file);
+            let sink = st.borrow_atomic_file(file.token);
+            let reader = st.from_memory(data);
+            match (st.copy(ref reader, sink, 2, to_i64(len(data)))) {
+                case Result.Ok(count): { assert(count == to_i64(len(data))); }
+                case Result.Err(problem): { print problem.code; exit(1); }
+            }
+            match (io.commit_output(file)) {
+                case Result.Ok(ok): { return Result<bool,int>.Ok(ok); }
+                case Result.Err(kind): { return Result<bool,int>.Err(2); }
+            }
+        }
+        case Result.Err(problem): { return Result<bool,int>.Err(3); }
+    }
+    return Result<bool,int>.Err(4);
+}
+
+let raw = new u8[3];
+raw[0] = to_u8(65); raw[1] = to_u8(0); raw[2] = to_u8(66);
+let payload = string_from_bytes(raw, len(raw));
+match (copy_success(arg(0), payload)) {
+    case Result.Ok(ok): { assert(ok); }
+    case Result.Err(code): { exit(code); }
+}
+assert(io.read_file(arg(0)) == payload);
+
+match (io.begin_atomic_output(arg(0))) {
+    case Result.Ok(out): {
+        defer io.discard_output_on_exit(out);
+        let source = st.from_memory("abcdef");
+        let target = st.borrow_atomic_file(out.token);
+        match (st.copy(ref source, target, 2, to_i64(3))) {
+            case Result.Ok(count): { exit(5); }
+            case Result.Err(issue): {
+                assert(issue.code == st.CopyError.Limit);
+                assert(issue.copied == to_i64(2));
+            }
+        }
+    }
+    case Result.Err(problem): { exit(6); }
+}
+assert(io.read_file(arg(0)) == payload);
+let empty = st.from_memory("");
+match (st.copy(ref empty, st.to_stdout(), 1, to_i64(0))) {
+    case Result.Ok(count): { assert(count == to_i64(0)); }
+    case Result.Err(problem): { exit(7); }
+}
+let nonempty = st.from_memory("more");
+match (st.copy(ref nonempty, st.to_stdout(), 1, to_i64(0))) {
+    case Result.Ok(count): { exit(8); }
+    case Result.Err(problem): { assert(problem.code == st.CopyError.Limit); assert(problem.copied == to_i64(0)); }
+}
+let too_many = new u8[st.max_chunk() + 1];
+match (st.write_chunk(st.to_stdout(), string_from_bytes(too_many, len(too_many)))) {
+    case Result.Ok(ok): { exit(9); }
+    case Result.Err(kind): { assert(kind == st.WriteError.Limit); }
+}
+print "copy ok";

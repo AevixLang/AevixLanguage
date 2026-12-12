@@ -1,0 +1,58 @@
+import "std:net" as net;
+
+func exchange(family: net.Family, host: string): Result<int, net.NetError> {
+    let l = net.listen_loopback(family, 0, 4)?;
+    defer net.close_listener_on_exit(l);
+    let at = net.local_port(l)?;
+    match (net.accept(l, 0)) {
+        case Result.Ok(connection): { exit(3); }
+        case Result.Err(problem): { assert(problem == net.NetError.TimedOut); }
+    }
+    let c = net.connect_literal(family, host, at, 1000)?;
+    defer net.close_connection_on_exit(c);
+    let peer = net.accept(l, 1000)?;
+    defer net.close_connection_on_exit(peer);
+    match (net.receive(peer, 10, 5)) {
+        case net.ReceiveOutcome.Failed(problem): { assert(problem == net.NetError.TimedOut); }
+        default: { exit(4); }
+    }
+    let raw = new u8[3];
+    raw[0] = to_u8(65); raw[1] = to_u8(0); raw[2] = to_u8(255);
+    let bytes = string_from_bytes(raw, 3);
+    let count = net.send_chunk(c, bytes, 1000)?;
+    assert(count == 3);
+    let stop = net.close_connection(c)?;
+    assert(stop);
+    let total = 0;
+    let active = true;
+    while (active) {
+        epoch {
+            match (net.receive(peer, 10, 1000)) {
+                case net.ReceiveOutcome.Data(received): {
+                    let i = 0;
+                    while (i < len(received)) {
+                        assert(byte_at(received, i) == byte_at(bytes, total));
+                        total += 1;
+                        i += 1;
+                    }
+                }
+                case net.ReceiveOutcome.End: { active = false; }
+                case net.ReceiveOutcome.Failed(problem): { exit(5); }
+            }
+        }
+    }
+    match (net.receive(c, 10, 0)) {
+        case net.ReceiveOutcome.Failed(problem): { assert(problem == net.NetError.InvalidArgument); }
+        default: { exit(6); }
+    }
+    return Result<int, net.NetError>.Ok(total);
+}
+
+match (exchange(net.Family.IPv4, "127.0.0.1")) {
+    case Result.Ok(bytes): { print "IPv4", bytes; }
+    case Result.Err(problem): { print problem; exit(7); }
+}
+match (exchange(net.Family.IPv6, "::1")) {
+    case Result.Ok(bytes): { print "IPv6", bytes; }
+    case Result.Err(problem): { print problem; exit(8); }
+}

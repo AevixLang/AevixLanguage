@@ -1,0 +1,61 @@
+import "std:csv" as csv;
+
+func expect_error(fields: string [], code: csv.CsvCode, position: int) {
+    match (csv.write_record(fields)) {
+        case Result.Ok(value): { exit(1); }
+        case Result.Err(problem): {
+            assert(problem.code == code);
+            assert(problem.position == position);
+        }
+    }
+}
+
+func round_trip(fields: string []) {
+    match (csv.write_record(fields)) {
+        case Result.Ok(encoded): {
+            let at = 0;
+            match (csv.read_record(encoded, ref at)) {
+                case Result.Ok(value): {
+                    match (value) {
+                        case Option.Some(decoded): {
+                            assert(len(decoded) == len(fields));
+                            for i in 0..<len(decoded) { assert(decoded[i] == fields[i]); }
+                        }
+                        case Option.None: { exit(1); }
+                    }
+                }
+                case Result.Err(problem): { exit(1); }
+            }
+            assert(at == len(encoded));
+        }
+        case Result.Err(problem): { exit(1); }
+    }
+}
+
+let row: string [] = ["", "α", "a,b", "a\"b", "\n\r", " "];
+match (csv.write_record(row)) {
+    case Result.Ok(encoded): { assert(encoded == ",α,\"a,b\",\"a\"\"b\",\"\n\r\", \r\n"); }
+    case Result.Err(problem): { exit(1); }
+}
+round_trip(row);
+let empty_field: string [] = [""];
+round_trip(empty_field);
+
+let binary = new u8 [4];
+binary[0] = to_u8(255);
+binary[1] = to_u8(0);
+binary[2] = to_u8(34);
+binary[3] = to_u8(128);
+let binary_fields: string [] = [string_from_bytes(binary, 4), "tail"];
+round_trip(binary_fields);
+
+let limit = new u8 [csv.max_bytes() - 2];
+let length_form: string [] = [string_from_bytes(limit, len(limit))];
+round_trip(length_form);
+limit[0] = to_u8(34);
+let escaping_form: string [] = [string_from_bytes(limit, len(limit))];
+expect_error(escaping_form, csv.CsvCode.OutputTooLarge, 0);
+
+let no_fields: string [] = [];
+expect_error(no_fields, csv.CsvCode.EmptyRecord, 0);
+expect_error(new string [csv.max_fields() + 1], csv.CsvCode.TooManyFields, csv.max_fields());

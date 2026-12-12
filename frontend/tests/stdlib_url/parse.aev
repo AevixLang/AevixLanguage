@@ -1,0 +1,43 @@
+import "std:url" as url;
+func accept(text: string, tls: bool, v6: bool, host: string, port: int, path: string, q: bool, query: string, f: bool, fragment: string) {
+    match (url.parse_http(text)) {
+        case Result.Ok(p): {
+            assert(p.tls == tls); assert(p.ipv6_literal == v6);
+            assert(p.host == host); assert(p.port == port);
+            assert(p.path == path); assert(p.has_query == q); assert(p.query == query);
+            assert(p.has_fragment == f); assert(p.fragment == fragment);
+        }
+        case Result.Err(problem): { print problem.code, problem.position; exit(1); }
+    }
+}
+func reject(text: string, code: url.UrlCode) {
+    match (url.parse_http(text)) {
+        case Result.Ok(p): { exit(2); }
+        case Result.Err(problem): { assert(problem.code == code); }
+    }
+}
+accept("HTTPS://ExAmple.org:8443/a%2Fb?x=a%26b#hi", true, false, "ExAmple.org", 8443, "/a%2Fb", true, "x=a%26b", true, "hi");
+accept("http://[::1]:8080?#", false, true, "::1", 8080, "/", true, "", true, "");
+accept("http://example.org#a?b", false, false, "example.org", 80, "/", false, "", true, "a?b");
+accept("https://example.org", true, false, "example.org", 443, "/", false, "", false, "");
+reject("http://", url.UrlCode.Host);
+reject("ftp://example.org/hello", url.UrlCode.Scheme);
+reject("http://alice@example.org/", url.UrlCode.Host);
+reject("http://example.org:0/", url.UrlCode.Port);
+reject("http://example.org:65536/", url.UrlCode.Port);
+reject("http://example.org:/", url.UrlCode.Port);
+reject("https://example.org/%F", url.UrlCode.Character);
+reject("https://example.org/a b", url.UrlCode.Character);
+reject("https://example.org/a\\b", url.UrlCode.Character);
+reject("https://[::1", url.UrlCode.Host);
+reject("https://host..example", url.UrlCode.Host);
+accept("http://[::]/", false, true, "::", 80, "/", false, "", false, "");
+accept("https://[::ffff:192.0.2.1]", true, true, "::ffff:192.0.2.1", 443, "/", false, "", false, "");
+accept("https://[2001:0db8:0:0:0:0:2:1]/", true, true, "2001:0db8:0:0:0:0:2:1", 443, "/", false, "", false, "");
+reject("http://[::::]/", url.UrlCode.Host);
+reject("http://[2001:db8::1::2]/", url.UrlCode.Host);
+reject("https://[::ffff:192.0.02.1]", url.UrlCode.Host);
+reject("https://[0:0:0:0:0:0:0:0::]", url.UrlCode.Host);
+reject("https://[a:b:c:d:e:f:1]/", url.UrlCode.Host);
+reject("https://[f:]/", url.UrlCode.Host);
+print "http url ok";

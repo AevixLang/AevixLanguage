@@ -1,0 +1,25 @@
+import "std:entropy" as entropy;
+
+func check(count: int): bool {
+    match (entropy.bytes(count)) {
+        case Result.Ok(bytes): { return len(bytes) == count; }
+        case Result.Err(issue): { return false; }
+    }
+    return false;
+}
+
+assert(entropy.max_bytes() == 65536);
+assert(check(0));
+assert(check(1));
+assert(check(256));
+assert(check(257));
+assert(check(entropy.max_bytes()));
+match (entropy.bytes(-1)) {
+    case Result.Err(issue): { assert(issue == entropy.EntropyError.InvalidSize); }
+    case Result.Ok(bytes): { exit(11); }
+}
+match (entropy.bytes(entropy.max_bytes() + 1)) {
+    case Result.Err(issue): { assert(issue == entropy.EntropyError.Limit); }
+    case Result.Ok(bytes): { exit(11); }
+}
+print "std:entropy smoke OK";

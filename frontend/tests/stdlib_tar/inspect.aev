@@ -1,0 +1,46 @@
+import "std:tar" as tar;
+import "std:io" as io;
+
+func invalid(path: string, offset: int, maximum: int, expected: tar.TarCode) {
+    match (tar.read_entry(io.read_file(path), offset, maximum)) {
+        case Result.Ok(entry): { print entry.kind; exit(10); }
+        case Result.Err(problem): { assert(problem.code == expected); }
+    }
+}
+
+func valid(path: string) {
+    let a = io.read_file(path);
+    let at = 0;
+    let i = 0;
+    while (i < 4) {
+        match (tar.read_entry(a, at, 4)) {
+            case Result.Ok(entry): {
+                if (i == 0) { assert(entry.kind == tar.EntryKind.Directory && entry.name == "sub"); }
+                if (i == 1) {
+                    assert(entry.kind == tar.EntryKind.File && entry.name == "sub/value");
+                    assert(entry.data_bytes == 4 && byte_at(a, entry.data_start) == 65);
+                    assert(byte_at(a, entry.data_start + 1) == 0 && byte_at(a, entry.data_start + 2) == 255);
+                }
+                if (i == 2) {
+                    assert(entry.kind == tar.EntryKind.File && len(entry.name) == 181);
+                    assert(byte_at(entry.name, 90) == 47 && entry.data_bytes == 0);
+                }
+                if (i == 3) { assert(entry.kind == tar.EntryKind.End && entry.next == len(a)); }
+                at = entry.next;
+            }
+            case Result.Err(problem): { print problem.code, problem.position; exit(11); }
+        }
+        i += 1;
+    }
+}
+valid("fixtures/valid.tar");
+invalid("fixtures/valid.tar", 1, 4, tar.TarCode.Offset);
+invalid("fixtures/valid.tar", 512, 3, tar.TarCode.Limit);
+invalid("fixtures/dotdot.tar", 0, 4, tar.TarCode.Path);
+invalid("fixtures/absolute.tar", 0, 4, tar.TarCode.Path);
+invalid("fixtures/link.tar", 0, 4, tar.TarCode.Unsupported);
+invalid("fixtures/bad_checksum.tar", 0, 4, tar.TarCode.Checksum);
+invalid("fixtures/truncated.tar", 512, 4, tar.TarCode.Truncated);
+invalid("fixtures/single_zero.tar", 0, 4, tar.TarCode.Truncated);
+invalid("fixtures/bad_trailer.tar", 0, 4, tar.TarCode.Format);
+print "tar ok";

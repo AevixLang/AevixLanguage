@@ -1,0 +1,199 @@
+// Thompson NFA over bytes. This deliberately is not a PCRE-compatible engine.
+pub enum RegexCode { PatternTooLarge, SubjectTooLarge, NestingTooDeep, NonAsciiPattern, Unsupported, Unexpected, UnclosedGroup, InvalidEscape, QuantifierWithoutAtom }
+pub struct RegexIssue { code: RegexCode, offset: int }
+struct RxFrag { start: int, end: int }
+struct RxFrame { alternatives: RxFrag, sequence: RxFrag }
+struct RxProgram { start: int, end: int, count: int }
+func rx_absent(): RxFrag { return RxFrag { start: -1, end: -1 }; }
+func rx_frame(): RxFrame { return RxFrame { alternatives: rx_absent(), sequence: rx_absent() }; }
+func rx_bad(code: RegexCode, at: int): Result<RxProgram, RegexIssue> {
+    return Result<RxProgram, RegexIssue>.Err(RegexIssue { code: code, offset: at });
+}
+
+// Four slots per state: op, first edge, second edge, byte.
+// Ops: 0 epsilon; 1 byte; 2 dot; 3 start; 4 end; 5 split.
+func rx_state(s: int[], n: ref int, op: int, a: int, b: int, byte: int): int {
+    let i = n;
+    n += 1;
+    s[4*i] = op; s[4*i+1] = a; s[4*i+2] = b; s[4*i+3] = byte;
+    return i;
+}
+func rx_atom(s: int[], n: ref int, op: int, byte: int): RxFrag {
+    let e = rx_state(s, ref n, 0, -1, -1, 0);
+    let b = rx_state(s, ref n, op, e, -1, byte);
+    return RxFrag { start: b, end: e };
+}
+func rx_cat(s: int[], a: RxFrag, b: RxFrag): RxFrag {
+    if (a.start < 0) { return b; }
+    if (b.start < 0) { return a; }
+    s[4*a.end+1] = b.start;
+    return RxFrag { start: a.start, end: b.end };
+}
+func rx_alt(s: int[], n: ref int, a: RxFrag, b: RxFrag): RxFrag {
+    if (a.start < 0) { return b; }
+    let e = rx_state(s, ref n, 0, -1, -1, 0);
+    let z = rx_state(s, ref n, 5, a.start, b.start, 0);
+    s[4*a.end+1] = e; s[4*b.end+1] = e;
+    return RxFrag { start: z, end: e };
+}
+func rx_quant(s: int[], n: ref int, a: RxFrag, q: int): RxFrag {
+    let e = rx_state(s, ref n, 0, -1, -1, 0);
+    let b = a.start;
+    if (q != 43) { b = rx_state(s, ref n, 5, a.start, e, 0); }
+    s[4*a.end+1] = e;
+    if (q != 63) { s[4*a.end] = 5; s[4*a.end+2] = a.start; }
+    return RxFrag { start: b, end: e };
+}
+func rx_hex(c: int): int {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    return -1;
+}
+func rx_compile(p: string, s: int[]): Result<RxProgram, RegexIssue> {
+    let frames = new RxFrame[32];
+    let opens = new int[32];
+    let n = 0;
+    let d = 0;
+    let f = rx_frame();
+    let pending = rx_absent();
+    let quantifiable = false;
+    let i = 0;
+    while (i < len(p)) {
+        let c = byte_at(p, i);
+        if (c > 127) { return rx_bad(RegexCode.NonAsciiPattern, i); }
+        if (c == 42 || c == 43 || c == 63) {
+            if (!quantifiable) { return rx_bad(RegexCode.QuantifierWithoutAtom, i); }
+            pending = rx_quant(s, ref n, pending, c);
+            quantifiable = false;
+            i += 1;
+            continue;
+        }
+        f.sequence = rx_cat(s, f.sequence, pending);
+        pending = rx_absent();
+        quantifiable = false;
+        if (c == 40) {
+            if (d == 32) { return rx_bad(RegexCode.NestingTooDeep, i); }
+            frames[d] = f;
+            opens[d] = i;
+            d += 1;
+            f = rx_frame();
+        } else if (c == 124) {
+            if (f.sequence.start < 0) { return rx_bad(RegexCode.Unexpected, i); }
+            f.alternatives = rx_alt(s, ref n, f.alternatives, f.sequence);
+            f.sequence = rx_absent();
+        } else if (c == 41) {
+            if (d == 0 || f.sequence.start < 0) { return rx_bad(RegexCode.Unexpected, i); }
+            pending = rx_alt(s, ref n, f.alternatives, f.sequence);
+            d -= 1;
+            f = frames[d];
+            quantifiable = true;
+        } else {
+            let op = 1;
+            let value = c;
+            if (c == 46) { op = 2; }
+            if (c == 94) { op = 3; }
+            if (c == 36) { op = 4; }
+            if (c == 91 || c == 93 || c == 123 || c == 125) { return rx_bad(RegexCode.Unsupported, i); }
+            if (c == 92) {
+                let slash = i;
+                i += 1;
+                if (i == len(p)) { return rx_bad(RegexCode.InvalidEscape, slash); }
+                value = byte_at(p, i);
+                if (value == 120) {
+                    if (i + 2 >= len(p)) { return rx_bad(RegexCode.InvalidEscape, slash); }
+                    let hi = rx_hex(byte_at(p, i + 1));
+                    let lo = rx_hex(byte_at(p, i + 2));
+                    if (hi < 0 || lo < 0) { return rx_bad(RegexCode.InvalidEscape, slash); }
+                    value = 16 * hi + lo;
+                    i += 2;
+                } else if (value == 110) { value = 10; }
+                else if (value == 114) { value = 13; }
+                else if (value == 116) { value = 9; }
+                else if (value != 40 && value != 41 && value != 124 && value != 42 && value != 43 && value != 63 &&
+                         value != 46 && value != 94 && value != 36 && value != 91 && value != 93 && value != 123 &&
+                         value != 125 && value != 92) { return rx_bad(RegexCode.InvalidEscape, slash); }
+            }
+            pending = rx_atom(s, ref n, op, value);
+            quantifiable = op < 3;
+        }
+        i += 1;
+    }
+    if (d != 0) { return rx_bad(RegexCode.UnclosedGroup, opens[d-1]); }
+    f.sequence = rx_cat(s, f.sequence, pending);
+    if (f.sequence.start < 0) {
+        if (len(p) != 0) { return rx_bad(RegexCode.Unexpected, i); }
+        f.sequence = rx_atom(s, ref n, 0, 0);
+    }
+    let a = rx_alt(s, ref n, f.alternatives, f.sequence);
+    return Result<RxProgram, RegexIssue>.Ok(RxProgram { start: a.start, end: a.end, count: n });
+}
+
+// Queue only newly seen states. Zero is reserved for unvisited; generation
+// equals byte offset + 1. Distinct halves prevent read/write overlap.
+func rx_add(marks: int[], q: int[], slot: int, stamp: int, target: int, tail: ref int) {
+    if (target >= 0 && marks[slot+target] != stamp) {
+        marks[slot+target] = stamp;
+        q[tail] = target;
+        tail += 1;
+    }
+}
+func rx_closure(s: int[], marks: int[], q: int[], slot: int, pos: int, length: int, root: int) {
+    let tail = 0;
+    let head = 0;
+    rx_add(marks, q, slot, pos+1, root, ref tail);
+    while (head < tail) {
+        let source = 4*q[head];
+        head += 1;
+        let op = s[source];
+        if (op == 0 || op == 5 || (op == 3 && pos == 0) || (op == 4 && pos == length)) {
+            rx_add(marks, q, slot, pos+1, s[source+1], ref tail);
+            if (op == 5) { rx_add(marks, q, slot, pos+1, s[source+2], ref tail); }
+        }
+    }
+}
+func rx_test_work(p: string, subject: string, search: bool): Result<bool, RegexIssue> {
+    if (len(p) > 256) { return Result<bool, RegexIssue>.Err(RegexIssue { code: RegexCode.PatternTooLarge, offset: 256 }); }
+    if (len(subject) > 16384) { return Result<bool, RegexIssue>.Err(RegexIssue { code: RegexCode.SubjectTooLarge, offset: 16384 }); }
+    // Each pattern byte adds at most two states; the empty program adds two.
+    let s = new int[4*(2*len(p)+2)];
+    let compiled = rx_compile(p, s)?;
+    let marks = new int[2*compiled.count];
+    let q = new int[compiled.count];
+    let i = 0;
+    let slot = 0;
+    let size = len(subject);
+    rx_closure(s, marks, q, slot, 0, size, compiled.start);
+    while (i < size) {
+        if (search && marks[slot+compiled.end] == i+1) { return Result<bool, RegexIssue>.Ok(true); }
+        let next = compiled.count - slot;
+        let byte = byte_at(subject, i);
+        let at = 0;
+        while (at < compiled.count) {
+            if (marks[slot+at] == i+1) {
+                let j = 4*at;
+                let op = s[j];
+                if ((op == 1 && s[j+3] == byte) || (op == 2 && byte != 10)) {
+                    rx_closure(s, marks, q, next, i+1, size, s[j+1]);
+                }
+            }
+            at += 1;
+        }
+        i += 1;
+        slot = next;
+        if (search) { rx_closure(s, marks, q, slot, i, size, compiled.start); }
+    }
+    return Result<bool, RegexIssue>.Ok(marks[slot+compiled.end] == size+1);
+}
+// Copy only the scalar result/error out before discarding working arrays.
+func rx_test(p: string, subject: string, search: bool): Result<bool, RegexIssue> {
+    let answer = Result<bool, RegexIssue>.Ok(false);
+    epoch { answer = rx_test_work(p, subject, search); }
+    return answer;
+}
+pub func regex_full_match(pattern: string, subject: string): Result<bool, RegexIssue> {
+    return rx_test(pattern, subject, false);
+}
+pub func regex_contains(pattern: string, subject: string): Result<bool, RegexIssue> {
+    return rx_test(pattern, subject, true);
+}

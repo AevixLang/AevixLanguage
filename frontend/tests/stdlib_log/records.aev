@@ -1,0 +1,39 @@
+import "std:log" as lg;
+
+func expect(actual: lg.LogOutcome, wanted: int) {
+    match (actual) {
+        case lg.LogOutcome.Filtered: { assert(wanted == 0); }
+        case lg.LogOutcome.Written: { assert(wanted == 1); }
+        case lg.LogOutcome.Failed(problem): { assert(wanted == 2 && problem == lg.LogError.TooLong); }
+    }
+}
+
+let policy = lg.log_policy(lg.Level.Info);
+let all = lg.log_policy(lg.Level.Trace);
+let disabled = lg.log_disabled();
+let payload = new u8[256];
+let k = 0;
+while (k < 256) { payload[k] = to_u8(k); k += 1; }
+let all_bytes = string_from_bytes(payload, 256);
+
+expect(lg.log_stderr(policy, lg.Level.Trace, "decoy", "hide"), 0);
+expect(lg.log_stderr(policy, lg.Level.Debug, "decoy", "hide"), 0);
+expect(lg.log_stderr(policy, lg.Level.Info, "service", "started"), 1);
+expect(lg.log_stderr(all, lg.Level.Trace, "", ""), 1);
+expect(lg.log_stderr(all, lg.Level.Debug, "source\r\nquote\"", all_bytes), 1);
+expect(lg.log_stderr(policy, lg.Level.Warn, "scheduler", "late"), 1);
+expect(lg.log_stderr(policy, lg.Level.Error, "worker", "stopped"), 1);
+expect(lg.log_stderr(disabled, lg.Level.Error, "", "disabled"), 0);
+let wide = new u8[4097];
+let i = 0;
+while (i < 4097) { wide[i] = to_u8(0); i += 1; }
+let huge = string_from_bytes(wide, 4097);
+let boundary = string_from_bytes(wide, 4096);
+expect(lg.log_stderr(policy, lg.Level.Info, "", huge), 2);
+expect(lg.log_stderr(policy, lg.Level.Debug, "", huge), 0);
+expect(lg.log_stderr(policy, lg.Level.Info, "", boundary), 1);
+
+match (lg.log_format_line(lg.Level.Info, "formatter", "does not write")) {
+    case Result.Ok(record): { assert(stdout_put(record)); }
+    case Result.Err(problem): { exit(1); }
+}

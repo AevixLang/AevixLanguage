@@ -39,3 +39,57 @@ pub func run(executable: string, arguments: string[], timeout_ms: int, max_bytes
     return ProcessOutput { state, detail, substr(blob, 16, stdout_size),
                            substr(blob, 16 + stdout_size, stderr_size) };
 }
+
+// Split-phase child execution without a shell or inherited I/O.
+pub struct Child { token: int }
+pub enum ChildError { InvalidArgument, SpawnFailed, Io, Unsupported, Full, Stale, Running, Lost }
+pub struct ChildIssue { error: ChildError, detail: int }
+pub enum ChildWait { Exited(int), Signaled(int), TimedOut, Failed(ChildIssue) }
+
+func _child_word(blob: string, start: int): int {
+    return byte_at(blob, start) + byte_at(blob, start + 1) * 256
+           + byte_at(blob, start + 2) * 65536 + byte_at(blob, start + 3) * 16777216;
+}
+
+func _child_issue(status: int, detail: int): ChildIssue {
+    let code = match (status) {
+        case 4 => ChildError.InvalidArgument,
+        case 5 => ChildError.SpawnFailed,
+        case 7 => ChildError.Unsupported,
+        case 8 => ChildError.Full,
+        case 9 => ChildError.Stale,
+        case 10 => ChildError.Running,
+        case 11 => ChildError.Lost,
+        default => ChildError.Io
+    };
+    return ChildIssue { code, detail };
+}
+
+pub func spawn(executable: string, arguments: string[]): Result<Child, ChildIssue> {
+    let blob = process_spawn_raw(executable, arguments);
+    if (len(blob) != 12) { return Result<Child, ChildIssue>.Err(_child_issue(6, 0)); }
+    let status = _child_word(blob, 0);
+    if (status != 0) { return Result<Child, ChildIssue>.Err(_child_issue(status, _child_word(blob, 8))); }
+    let token = _child_word(blob, 4);
+    if (token <= 0) { return Result<Child, ChildIssue>.Err(_child_issue(6, 0)); }
+    return Result<Child, ChildIssue>.Ok(Child { token });
+}
+
+pub func wait_with_timeout(child: Child, timeout_ms: int): ChildWait {
+    let blob = process_wait_raw(child.token, timeout_ms);
+    if (len(blob) != 12) { return ChildWait.Failed(_child_issue(6, 0)); }
+    let status = _child_word(blob, 0);
+    let detail = _child_word(blob, 8);
+    if (status == 1) { return ChildWait.Exited(detail); }
+    if (status == 2) { return ChildWait.Signaled(detail); }
+    if (status == 3) { return ChildWait.TimedOut; }
+    return ChildWait.Failed(_child_issue(status, detail));
+}
+
+pub func release(child: Child): Result<bool, ChildIssue> {
+    let blob = process_release_raw(child.token);
+    if (len(blob) != 12) { return Result<bool, ChildIssue>.Err(_child_issue(6, 0)); }
+    let status = _child_word(blob, 0);
+    if (status == 0) { return Result<bool, ChildIssue>.Ok(true); }
+    return Result<bool, ChildIssue>.Err(_child_issue(status, _child_word(blob, 8)));
+}

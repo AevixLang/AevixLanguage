@@ -127,7 +127,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  remove <name>            Remove a dependency and update the lock")
 	fmt.Fprintln(os.Stderr, "  update [name] [--dry-run] Re-resolve deps or preview without changing the project")
 	fmt.Fprintln(os.Stderr, "  list                     List declared dependencies")
-	fmt.Fprintln(os.Stderr, "  install [--locked] [--offline]  Materialize dependencies pinned in aevix.lock")
+	fmt.Fprintln(os.Stderr, "  install [--locked] [--offline] [--require-checksums]  Materialize dependencies pinned in aevix.lock")
 	fmt.Fprintln(os.Stderr, "  vendor                   Copy dependencies into lib/vendor/")
 	fmt.Fprintln(os.Stderr, "  search OWNER/NAME        Read release and publisher information from the signed catalog")
 	fmt.Fprintln(os.Stderr, "  pack [--out FILE]        Create a reproducible source asset without publishing")
@@ -870,16 +870,21 @@ func cmdList(args []string) error {
 // re-resolves versions: the lock is the contract, so an install on another
 // machine produces the same source tree.
 func cmdInstall(args []string) error {
-	locked, offline := false, false
+	locked, offline, strictChecksums := false, false, false
 	for _, arg := range args {
 		switch {
 		case arg == "--locked" && !locked:
 			locked = true
 		case arg == "--offline" && !offline:
 			offline = true
+		case arg == "--require-checksums" && !strictChecksums:
+			strictChecksums = true
 		default:
 			return fmt.Errorf("unexpected install argument %q", arg)
 		}
+	}
+	if strictChecksums && !locked && !offline {
+		return fmt.Errorf("--require-checksums requires --locked or --offline")
 	}
 	root, err := findProjectRoot()
 	if err != nil {
@@ -896,6 +901,14 @@ func cmdInstall(args []string) error {
 		}
 		if err := validateFrozenLock(root, m, l); err != nil {
 			return err
+		}
+		if strictChecksums {
+			for _, name := range sortedLockKeys(l.Dependencies) {
+				pin := l.Dependencies[name]
+				if strings.HasPrefix(pin.Source, "git+") && !gitTreeChecksumValid(pin.Checksum) {
+					return fmt.Errorf("install %s: missing or invalid Git checksum; refresh the lock explicitly", name)
+				}
+			}
 		}
 		return installFrozen(root, m, l, offline)
 	}
