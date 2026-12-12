@@ -1,0 +1,77 @@
+pub enum Family { IPv4, IPv6 }
+pub struct Socket { token: int }
+pub enum UdpError { InvalidArgument, TimedOut, Io, Capacity, Unavailable, Truncated, StaleSocket, MessageTooLarge }
+pub struct Endpoint { family: Family, address: string, scope: u32, port: int }
+pub struct Datagram { family: Family, address: string, scope: u32, port: int, bytes: string }
+
+func _family(value: Family): int {
+    if (value == Family.IPv4) { return 4; }
+    return 6;
+}
+
+func _error(code: int): UdpError {
+    return match(code) {
+        case -1 => UdpError.InvalidArgument,
+        case -2 => UdpError.TimedOut,
+        case -4 => UdpError.Capacity,
+        case -5 => UdpError.Unavailable,
+        case -6 => UdpError.Truncated,
+        case -7 => UdpError.StaleSocket,
+        case -8 => UdpError.MessageTooLarge,
+        default => UdpError.Io
+    };
+}
+
+pub func max_datagram(): int { return 65507; }
+
+pub func bind(endpoint: Endpoint): Result<Socket, UdpError> {
+    let token = udp_bind_raw(_family(endpoint.family), endpoint.address, endpoint.scope, endpoint.port);
+    if (token > 0) { return Result<Socket, UdpError>.Ok(Socket { token }); }
+    return Result<Socket, UdpError>.Err(_error(token));
+}
+
+pub func close(socket: Socket): Result<bool, UdpError> {
+    let result = udp_close_raw(socket.token);
+    if (result == 0) { return Result<bool, UdpError>.Ok(true); }
+    return Result<bool, UdpError>.Err(_error(result));
+}
+
+pub func close_on_exit(socket: Socket) { udp_close_raw(socket.token); }
+
+func _packet(raw: string): Result<Datagram, UdpError> {
+    if (len(raw) < 1) { return Result<Datagram, UdpError>.Err(UdpError.Io); }
+    let status = byte_at(raw, 0);
+    if (status != 0) { return Result<Datagram, UdpError>.Err(_error(-status)); }
+    if (len(raw) < 9) { return Result<Datagram, UdpError>.Err(UdpError.Io); }
+    let family = Family.IPv4;
+    if (byte_at(raw, 1) == 6) { family = Family.IPv6; }
+    else if (byte_at(raw, 1) != 4) { return Result<Datagram, UdpError>.Err(UdpError.Io); }
+    let port = byte_at(raw, 2) * 256 + byte_at(raw, 3);
+    let scope: u32 = 0;
+    let i = 4;
+    while (i < 8) { scope = scope * to_u32(256) + to_u32(byte_at(raw, i)); i += 1; }
+    let count = byte_at(raw, 8);
+    if (count < 1 || count > 45 || count > len(raw) - 9) {
+        return Result<Datagram, UdpError>.Err(UdpError.Io);
+    }
+    return Result<Datagram, UdpError>.Ok(Datagram {
+        family, substr(raw, 9, count), scope, port, substr(raw, 9 + count, len(raw) - 9 - count)
+    });
+}
+
+pub func local(socket: Socket): Result<Endpoint, UdpError> {
+    match (_packet(udp_local_raw(socket.token))) {
+        case Result.Ok(packet): { return Result<Endpoint, UdpError>.Ok(Endpoint { packet.family, packet.address, packet.scope, packet.port }); }
+        case Result.Err(problem): { return Result<Endpoint, UdpError>.Err(problem); }
+    }
+}
+
+pub func send_to(socket: Socket, peer: Endpoint, data: string, timeout_ms: int): Result<int, UdpError> {
+    let result = udp_send_raw(socket.token, _family(peer.family), peer.address, peer.scope, peer.port, data, timeout_ms);
+    if (result >= 0) { return Result<int, UdpError>.Ok(result); }
+    return Result<int, UdpError>.Err(_error(result));
+}
+
+pub func receive_from(socket: Socket, capacity: int, timeout_ms: int): Result<Datagram, UdpError> {
+    return _packet(udp_receive_raw(socket.token, capacity, timeout_ms));
+}

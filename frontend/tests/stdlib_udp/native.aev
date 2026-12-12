@@ -1,0 +1,70 @@
+import "std:udp" as udp;
+
+func new_socket(family: udp.Family, address: string): udp.Socket {
+    match (udp.bind(udp.Endpoint { family, address, to_u32(0), 0 })) {
+        case Result.Ok(socket): { return socket; }
+        case Result.Err(problem): { print problem; exit(10); }
+    }
+    return udp.Socket { 0 };
+}
+
+func endpoint_for(socket: udp.Socket): udp.Endpoint {
+    match (udp.local(socket)) {
+        case Result.Ok(endpoint): { return endpoint; }
+        case Result.Err(problem): { print problem; exit(11); }
+    }
+    return udp.Endpoint { udp.Family.IPv4, "", to_u32(0), 0 };
+}
+
+func send(socket: udp.Socket, peer: udp.Endpoint, payload: string) {
+    match (udp.send_to(socket, peer, payload, 1000)) {
+        case Result.Ok(written): { assert(written == len(payload)); }
+        case Result.Err(problem): { print problem; exit(12); }
+    }
+}
+
+func check_error(socket: udp.Socket, limit: int, expected: udp.UdpError) {
+    match (udp.receive_from(socket, limit, 10)) {
+        case Result.Ok(datagram): { print datagram.port; exit(13); }
+        case Result.Err(problem): { if (problem != expected) { print problem, expected; exit(14); } }
+    }
+}
+
+func exchange(family: udp.Family, address: string) {
+    let sink = new_socket(family, address);
+    let source = new_socket(family, address);
+    defer udp.close_on_exit(sink);
+    let receiver = endpoint_for(sink);
+    let sender = endpoint_for(source);
+    assert(receiver.family == family && receiver.port > 0 && sender.port > 0 && receiver.port != sender.port);
+    assert(receiver.address == address && sender.scope == to_u32(0));
+    check_error(sink, 64, udp.UdpError.TimedOut);
+    let data = new u8[3];
+    data[0] = to_u8(65); data[1] = to_u8(0); data[2] = to_u8(255);
+    let payload = string_from_bytes(data, len(data));
+    send(source, receiver, payload);
+    match (udp.receive_from(sink, 3, 1000)) {
+        case Result.Ok(packet): { assert(packet.family == family && packet.port == sender.port && packet.address == address && packet.bytes == payload); }
+        case Result.Err(problem): { print problem; exit(15); }
+    }
+    send(source, receiver, payload);
+    check_error(sink, 2, udp.UdpError.Truncated);
+    send(source, receiver, "");
+    match (udp.receive_from(sink, 0, 1000)) {
+        case Result.Ok(packet): { assert(len(packet.bytes) == 0 && packet.port == sender.port); }
+        case Result.Err(problem): { print problem; exit(16); }
+    }
+    match (udp.close(source)) {
+        case Result.Ok(closed): { assert(closed); }
+        case Result.Err(problem): { print problem; exit(17); }
+    }
+    check_error(source, 1, udp.UdpError.StaleSocket);
+}
+
+exchange(udp.Family.IPv4, "127.0.0.1");
+exchange(udp.Family.IPv6, "::1");
+match (udp.bind(udp.Endpoint { udp.Family.IPv4, "localhost", to_u32(0), 0 })) {
+    case Result.Ok(socket): { udp.close_on_exit(socket); exit(18); }
+    case Result.Err(problem): { assert(problem == udp.UdpError.InvalidArgument); }
+}
+print "udp loopback ok";

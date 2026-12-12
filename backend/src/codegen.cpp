@@ -1246,6 +1246,11 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"tls_session_close_raw", "int"},
             {"tls_receive_raw", "string"},
             {"tls_send_raw", "int"},
+            {"udp_bind_raw", "int"},
+            {"udp_local_raw", "string"},
+            {"udp_close_raw", "int"},
+            {"udp_send_raw", "int"},
+            {"udp_receive_raw", "string"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"zip_payload_raw", "string"},
@@ -2481,6 +2486,46 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
                 llvm::FunctionType::get(receive ? builder->getVoidTy() : i32, signature, false));
             auto* result = builder->CreateCall(callee, args);
             if (!receive) return result;
+            return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
+        }
+        if (call->callee == "udp_bind_raw" || call->callee == "udp_send_raw" ||
+            call->callee == "udp_receive_raw" || call->callee == "udp_local_raw" ||
+            call->callee == "udp_close_raw") {
+            const bool bind = call->callee == "udp_bind_raw";
+            const bool send = call->callee == "udp_send_raw";
+            const bool receive = call->callee == "udp_receive_raw";
+            const bool wants_blob = receive || call->callee == "udp_local_raw";
+            const size_t count = bind ? 4 : (send ? 7 : (receive ? 3 : 1));
+            if (call->args.size() != count) error("UDP runtime has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if ((bind && i == 1) || (send && (i == 2 || i == 5))) {
+                    if (!is_string_slice(value->getType())) error("UDP runtime requires byte strings");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("UDP runtime requires 32-bit integer arguments");
+                    args.push_back(value);
+                }
+            }
+            llvm::Value* out_ptr = nullptr;
+            llvm::Value* out_len = nullptr;
+            if (wants_blob) {
+                out_ptr = create_alloca(pty, nullptr, "udp.read.ptr");
+                out_len = create_alloca(i32, nullptr, "udp.read.len");
+                args.push_back(out_ptr);
+                args.push_back(out_len);
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(wants_blob ? builder->getVoidTy() : i32, signature, false));
+            auto* result = builder->CreateCall(callee, args);
+            if (!wants_blob) return result;
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
         if (call->callee == "https_get_raw") {

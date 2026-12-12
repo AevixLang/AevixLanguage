@@ -478,6 +478,11 @@ private:
             {"tls_session_close_raw", "int"},
             {"tls_receive_raw", "string"},
             {"tls_send_raw", "int"},
+            {"udp_bind_raw", "int"},
+            {"udp_local_raw", "string"},
+            {"udp_close_raw", "int"},
+            {"udp_send_raw", "int"},
+            {"udp_receive_raw", "string"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"zip_payload_raw", "string"},
@@ -1368,6 +1373,24 @@ std::string Checker::check_call(Call* c) {
                 const auto type = infer(c->args[i].get());
                 const bool bytes = context || (name == "tls_send_raw" && i == 1);
                 if (bytes ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "udp_bind_raw" || name == "udp_send_raw" || name == "udp_receive_raw" ||
+            name == "udp_local_raw" || name == "udp_close_raw") {
+            const bool bind = name == "udp_bind_raw";
+            const bool send = name == "udp_send_raw";
+            size_t count = bind ? 4 : (send ? 7 : (name == "udp_receive_raw" ? 3 : 1));
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                const bool bytes = (bind && i == 1) || (send && (i == 2 || i == 5));
+                const bool scope = (bind && i == 2) || (send && i == 3);
+                if (bytes ? type != "string" : (scope ? type != "u32" : (type != "int" && type != "i32")))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

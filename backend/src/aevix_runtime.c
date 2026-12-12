@@ -252,6 +252,7 @@ static int aevix_stdin_line_used;
 #include "aevix_terminal_input.inc"
 #include "aevix_process.inc"
 #include "aevix_net_tcp.inc"
+#include "aevix_net_udp.inc"
 /* Ownership transfer to the optional TLS archive. The old TCP token
  * cannot close or reuse the descriptor after a successful transfer. */
 int __aevix_net_take_for_tls(int32_t token) {
