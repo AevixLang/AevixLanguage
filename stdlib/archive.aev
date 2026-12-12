@@ -1,0 +1,80 @@
+import "std:tar" as tar;
+import "std:collections" as map;
+
+pub enum RestoreCode { InvalidArgument, Archive, Limit, Duplicate, PathConflict }
+pub struct RestoreIssue { code: RestoreCode, position: int }
+pub struct TarPlan { members: int, nodes: int, bytes: i64 }
+
+func _issue(code: RestoreCode, position: int): Result<TarPlan, RestoreIssue> {
+    return Result<TarPlan, RestoreIssue>.Err(RestoreIssue { code, position });
+}
+
+// Stats-only preflight. Does not create directories or write files.
+pub func plan_tar_restore(input: string, maximum_members: int, maximum_nodes: int,
+                          maximum_bytes: i64): Result<TarPlan, RestoreIssue> {
+    if (maximum_members < 1 || maximum_members > 4096 || maximum_nodes < 1 ||
+        maximum_nodes > 4096 || maximum_bytes < to_i64(0) ||
+        maximum_bytes > to_i64(tar.archive_limit())) {
+        return _issue(RestoreCode.InvalidArgument, 0);
+    }
+    let names = map.new_string_map<int>();
+    let at = 0;
+    let count = 0;
+    let nodes = 0;
+    let used: i64 = 0;
+    while (true) {
+        match (tar.read_entry(input, at, to_int(maximum_bytes))) {
+            case Result.Err(problem): {
+                if (problem.code == tar.TarCode.Limit) { return _issue(RestoreCode.Limit, problem.position); }
+                return _issue(RestoreCode.Archive, problem.position);
+            }
+            case Result.Ok(entry): {
+                if (entry.kind == tar.EntryKind.End) {
+                    return Result<TarPlan, RestoreIssue>.Ok(TarPlan { count, nodes, used });
+                }
+                if (count == maximum_members || to_i64(entry.data_bytes) > maximum_bytes - used) {
+                    return _issue(RestoreCode.Limit, at);
+                }
+                count += 1;
+                used += to_i64(entry.data_bytes);
+                let name = entry.name;
+                let width = len(name);
+                let part = 0;
+                let depth = 1;
+                while (part < width) {
+                    if (byte_at(name, part) == 47) {
+                        depth += 1;
+                        if (depth > 32) { return _issue(RestoreCode.Limit, at); }
+                        let prefix = substr(name, 0, part);
+                        match (map.string_map_get<int>(names, prefix)) {
+                            case Option.Some(kind): {
+                                if (kind == 2) { return _issue(RestoreCode.PathConflict, at); }
+                            }
+                            case Option.None: {
+                                if (nodes == maximum_nodes) { return _issue(RestoreCode.Limit, at); }
+                                if (!map.string_map_set<int>(ref names, prefix, 0)) { return _issue(RestoreCode.Limit, at); }
+                                nodes += 1;
+                            }
+                        }
+                    }
+                    part += 1;
+                }
+                let kind = 2;
+                if (entry.kind == tar.EntryKind.Directory) { kind = 1; }
+                match (map.string_map_get<int>(names, name)) {
+                    case Option.Some(previous): {
+                        if (previous != 0) { return _issue(RestoreCode.Duplicate, at); }
+                        if (kind == 2) { return _issue(RestoreCode.PathConflict, at); }
+                    }
+                    case Option.None: {
+                        if (nodes == maximum_nodes) { return _issue(RestoreCode.Limit, at); }
+                        nodes += 1;
+                    }
+                }
+                if (!map.string_map_set<int>(ref names, name, kind)) { return _issue(RestoreCode.Limit, at); }
+                at = entry.next;
+            }
+        }
+    }
+    return _issue(RestoreCode.Archive, at);
+}
