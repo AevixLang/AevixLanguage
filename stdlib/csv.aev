@@ -1,0 +1,189 @@
+// Byte-oriented CSV with a strict quote grammar.
+pub enum CsvCode {
+    InvalidOffset,
+    InputTooLarge,
+    TooManyFields,
+    UnexpectedQuote,
+    UnclosedQuote,
+    TrailingByte,
+    BareCarriageReturn,
+    EmptyRecord,
+    OutputTooLarge
+}
+
+pub struct CsvIssue {
+    code: CsvCode,
+    position: int
+}
+
+struct FieldScan {
+    start: int,
+    end: int,
+    boundary: int,
+    size: int
+}
+
+pub func max_bytes(): int { return 1048576; }
+pub func max_fields(): int { return 1024; }
+
+func csv_scan(source: string, start: int): Result<FieldScan, CsvIssue> {
+    let n = len(source);
+    let at = start;
+    if (byte_at(source, at) != 34) {
+        while (at < n) {
+            let b = byte_at(source, at);
+            if (b == 44 || b == 10 || b == 13) { break; }
+            if (b == 34) {
+                return Result<FieldScan, CsvIssue>.Err(CsvIssue { CsvCode.UnexpectedQuote, at });
+            }
+            at += 1;
+        }
+        return Result<FieldScan, CsvIssue>.Ok(FieldScan { start, at, at, at - start });
+    }
+    at += 1;
+    let size = 0;
+    while (at < n) {
+        if (byte_at(source, at) == 34) {
+            if (byte_at(source, at + 1) == 34) {
+                at += 2;
+                size += 1;
+                continue;
+            }
+            let boundary = at + 1;
+            let separator = byte_at(source, boundary);
+            if (boundary < n && separator != 44 && separator != 10 && separator != 13) {
+                return Result<FieldScan, CsvIssue>.Err(CsvIssue { CsvCode.TrailingByte, boundary });
+            }
+            return Result<FieldScan, CsvIssue>.Ok(FieldScan { start + 1, at, boundary, size });
+        }
+        at += 1;
+        size += 1;
+    }
+    return Result<FieldScan, CsvIssue>.Err(CsvIssue { CsvCode.UnclosedQuote, n });
+}
+
+func csv_decode(source: string, field: FieldScan): string {
+    if (field.size == field.end - field.start) {
+        return substr(source, field.start, field.size);
+    }
+    let bytes = new u8 [field.size];
+    let input = field.start;
+    let output = 0;
+    while (input < field.end) {
+        let b = byte_at(source, input);
+        bytes[output] = to_u8(b);
+        output += 1;
+        input += 1;
+        if (b == 34) { input += 1; }
+    }
+    return string_from_bytes(bytes, output);
+}
+
+// offset changes only after a complete, validated record.
+pub func read_record(source: string, offset: ref int): Result<Option<string []>, CsvIssue> {
+    let n = len(source);
+    if (offset < 0 || offset > n) {
+        return Result<Option<string []>, CsvIssue>.Err(CsvIssue { CsvCode.InvalidOffset, offset });
+    }
+    if (n > max_bytes()) {
+        return Result<Option<string []>, CsvIssue>.Err(CsvIssue { CsvCode.InputTooLarge, max_bytes() });
+    }
+    if (offset == n) {
+        return Result<Option<string []>, CsvIssue>.Ok(Option<string []>.None);
+    }
+
+    // Validate and count before allocating the exact output size.
+    let at = offset;
+    let count = 0;
+    let next = n;
+    while (true) {
+        if (count == max_fields()) {
+            return Result<Option<string []>, CsvIssue>.Err(CsvIssue { CsvCode.TooManyFields, at });
+        }
+        let field = csv_scan(source, at)?;
+        let separator = byte_at(source, field.boundary);
+        count += 1;
+        if (separator == 44) {
+            at = field.boundary + 1;
+            continue;
+        }
+        if (separator == 13) {
+            if (byte_at(source, field.boundary + 1) != 10) {
+                return Result<Option<string []>, CsvIssue>.Err(CsvIssue { CsvCode.BareCarriageReturn, field.boundary });
+            }
+            next = field.boundary + 2;
+        }
+        if (separator == 10) {
+            next = field.boundary + 1;
+        }
+        break;
+    }
+
+    let fields = new string [count];
+    at = offset;
+    let i = 0;
+    while (i < count) {
+        let field = csv_scan(source, at)?;
+        fields[i] = csv_decode(source, field);
+        at = field.boundary + 1;
+        i += 1;
+    }
+    offset = next;
+    return Result<Option<string []>, CsvIssue>.Ok(Option<string []>.Some(fields));
+}
+
+// Measure before allocating one output byte buffer.
+pub func write_record(fields: string []): Result<string, CsvIssue> {
+    let count = len(fields);
+    if (count == 0) {
+        return Result<string, CsvIssue>.Err(CsvIssue { CsvCode.EmptyRecord, 0 });
+    }
+    if (count > max_fields()) {
+        return Result<string, CsvIssue>.Err(CsvIssue { CsvCode.TooManyFields, max_fields() });
+    }
+    let total = count + 1;
+    let quoted = new bool [count];
+    let i = 0;
+    while (i < count) {
+        let value = fields[i];
+        let n = len(value);
+        if (n > max_bytes() - total) {
+            return Result<string, CsvIssue>.Err(CsvIssue { CsvCode.OutputTooLarge, i });
+        }
+        total += n;
+        let j = 0;
+        while (j < n) {
+            let b = byte_at(value, j);
+            if (b == 44 || b == 34 || b == 10 || b == 13) { quoted[i] = true; }
+            if (b == 34) { total += 1; }
+            j += 1;
+        }
+        if (quoted[i]) { total += 2; }
+        if (total > max_bytes()) {
+            return Result<string, CsvIssue>.Err(CsvIssue { CsvCode.OutputTooLarge, i });
+        }
+        i += 1;
+    }
+
+    let bytes = new u8 [total];
+    let at = 0;
+    i = 0;
+    while (i < count) {
+        if (i > 0) { bytes[at] = to_u8(44); at += 1; }
+        if (quoted[i]) { bytes[at] = to_u8(34); at += 1; }
+        let value = fields[i];
+        let j = 0;
+        while (j < len(value)) {
+            let b = byte_at(value, j);
+            bytes[at] = to_u8(b);
+            at += 1;
+            if (b == 34) { bytes[at] = to_u8(34); at += 1; }
+            j += 1;
+        }
+        if (quoted[i]) { bytes[at] = to_u8(34); at += 1; }
+        i += 1;
+    }
+    bytes[at] = to_u8(13);
+    bytes[at + 1] = to_u8(10);
+    return Result<string, CsvIssue>.Ok(string_from_bytes(bytes, total));
+}
