@@ -1,0 +1,34 @@
+import "std:csv_stream" as c;
+import "std:io" as io;
+
+func count_rows(file: io.InputFile): Result<i64, c.StreamCsvIssue> {
+    let reader = c.borrow_file(file.token, 4096, 64);
+    let count: i64 = 0;
+    let active = true;
+    while (active) {
+        epoch {
+            let item = c.next(ref reader)?;
+            match (item) {
+                case Option.Some(fields): {
+                    assert(len(fields) == 2);
+                    assert(fields[0] == "1234567890");
+                    assert(fields[1] == "abcdef");
+                    count += 1;
+                }
+                case Option.None: { active = false; }
+            }
+        }
+    }
+    return Result<i64, c.StreamCsvIssue>.Ok(count);
+}
+
+match (io.open_file_input(arg(0))) {
+    case Result.Ok(file): {
+        defer io.close_file_input_on_exit(file);
+        match (count_rows(file)) {
+            case Result.Ok(count): { print count; }
+            case Result.Err(issue): { print issue.code, issue.position; exit(1); }
+        }
+    }
+    case Result.Err(error): { exit(2); }
+}

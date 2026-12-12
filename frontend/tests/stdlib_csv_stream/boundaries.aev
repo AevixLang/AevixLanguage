@@ -1,0 +1,62 @@
+import "std:csv_stream" as c;
+
+func ok_fields(reader: ref c.Reader, first: string, last: string) {
+    match (c.next(ref reader)) {
+        case Result.Ok(result): {
+            match (result) {
+                case Option.Some(fields): {
+                    assert(len(fields) == 2);
+                    assert(fields[0] == first);
+                    assert(fields[1] == last);
+                }
+                case Option.None: { exit(9); }
+            }
+        }
+        case Result.Err(problem): { print problem.code, problem.position; exit(10); }
+    }
+}
+
+func found_error(reader: ref c.Reader, code: c.StreamCsvCode, pos: i64) {
+    match (c.next(ref reader)) {
+        case Result.Ok(row): { exit(11); }
+        case Result.Err(problem): { assert(problem.code == code); assert(problem.position == pos); }
+    }
+}
+
+func ended(reader: ref c.Reader) {
+    match (c.next(ref reader)) {
+        case Result.Ok(value): {
+            match (value) {
+                case Option.Some(fields): { exit(12); }
+                case Option.None: { print "EOF"; }
+            }
+        }
+        case Result.Err(problem): { exit(13); }
+    }
+}
+
+for size in 1..<14 {
+    epoch {
+        let data = "a,b\r\n\"x,\"\",\ny\",\r\nlast,";
+        let reader = c.from_memory(data, size, 128);
+        epoch { ok_fields(ref reader, "a", "b"); }
+        epoch { ok_fields(ref reader, "x,\",\ny", ""); }
+        epoch { ok_fields(ref reader, "last", ""); }
+        ended(ref reader);
+        ended(ref reader);
+    }
+}
+let malformed = c.from_memory("ok,yes\nbad,q\"x\nnext,valid\n", 2, 128);
+ok_fields(ref malformed, "ok", "yes");
+found_error(ref malformed, c.StreamCsvCode.UnexpectedQuote, to_i64(12));
+// The reader may already have fetched past the malformed byte. Never resume.
+found_error(ref malformed, c.StreamCsvCode.Stopped, to_i64(15));
+let bare_cr = c.from_memory("x,y\rz", 1, 128);
+found_error(ref bare_cr, c.StreamCsvCode.BareCarriageReturn, to_i64(3));
+let long_row = c.from_memory("0123456789", 1, 8);
+found_error(ref long_row, c.StreamCsvCode.RecordLimit, to_i64(8));
+let bad = c.from_memory("x", 0, 8);
+found_error(ref bad, c.StreamCsvCode.InvalidArgument, to_i64(0));
+let min = c.from_memory("a,b\r\n", 1, 5);
+ok_fields(ref min, "a", "b");
+ended(ref min);

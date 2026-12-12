@@ -36,3 +36,5 @@ match (csv.read_record("name,score\r\nRin,12\r\n", ref next)) {
   the end of input. The reader does not interpret headers.
 - Results have the lifetime of the arena that produced them. CSV
   escaping is not spreadsheet formula sanitization.
+
+[Streaming CSV](stdlib-csv-stream.md) reads records from a bounded source.
