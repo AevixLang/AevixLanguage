@@ -1,0 +1,129 @@
+import "std:archive" as archive_lib;
+import "std:zip" as zip_lib;
+import "std:hash" as hash_lib;
+import "std:io" as io_lib;
+
+func bundle_max_files(): int { return 16; }
+func bundle_max_file(): int { return 1048576; }
+func bundle_max_payload(): int { return 4194304; }
+func bundle_max_zip(): int { return 5242880; }
+
+func bundle_fail(message: string, status: int) {
+    stderr_line(message);
+    exit(status);
+}
+func bundle_usage() {
+    stderr_line("usage:");
+    stderr_line("  safe-bundle pack ENTRY INPUT [ENTRY INPUT ...] > bundle.zip");
+    stderr_line("  safe-bundle restore SHA256 ARCHIVE PARENT NEW_NAME");
+    exit(2);
+}
+
+func bundle_alnum(b: int): bool {
+    return (b >= 97 && b <= 122) || (b >= 48 && b <= 57);
+}
+func bundle_safe_name(label: string): bool {
+    let n = len(label);
+    if (n < 1 || n > 64 || !bundle_alnum(byte_at(label, 0))) { return false; }
+    let i = 1;
+    while (i < n) {
+        let c = byte_at(label, i);
+        if (!bundle_alnum(c) && c != 45 && c != 46 && c != 95) { return false; }
+        i += 1;
+    }
+    return true;
+}
+func bundle_valid_hex(digest: string): bool {
+    if (len(digest) != 64) { return false; }
+    let i = 0;
+    while (i < 64) {
+        let c = byte_at(digest, i);
+        if (!(c >= 48 && c <= 57) && !(c >= 97 && c <= 102)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+func bundle_bytes(path: string, max_bytes: int, failure: string): string {
+    if (len(path) == 0 || len(path) > 1024) { bundle_fail("invalid input path", 2); }
+    match (io_lib.read_file_result(path, max_bytes)) {
+        case Result.Ok(bytes): { return bytes; }
+        case Result.Err(problem): { bundle_fail(failure, 3); }
+    }
+    return "";
+}
+func bundle_sha(bytes: string): string {
+    match (hash_lib.sha256_hex(bytes)) {
+        case Result.Ok(value): { return value; }
+        case Result.Err(problem): { bundle_fail("SHA-256 is unavailable or failed", 3); }
+    }
+    return "";
+}
+
+func bundle_pack() {
+    let count = argc() - 1;
+    if (count < 2 || count % 2 != 0 || count / 2 > bundle_max_files()) { bundle_usage(); }
+    let entries = count / 2;
+    let items = new zip_lib.Member[entries];
+    let i = 0;
+    while (i < entries) {
+        let label = arg(1 + i * 2);
+        if (!bundle_safe_name(label)) { bundle_fail("invalid archive entry name", 2); }
+        let j = 0;
+        while (j < i) {
+            if (items[j].name == label) { bundle_fail("duplicate archive entry name", 2); }
+            j += 1;
+        }
+        items[i] = zip_lib.Member { label, "", false };
+        i += 1;
+    }
+    let used = 0;
+    i = 0;
+    while (i < entries) {
+        let available = bundle_max_payload() - used;
+        if (available > bundle_max_file()) { available = bundle_max_file(); }
+        let bytes = bundle_bytes(arg(2 + i * 2), available, f"cannot read input {i + 1} within byte limit");
+        items[i].bytes = bytes;
+        used += len(bytes);
+        i += 1;
+    }
+    match (zip_lib.write_archive(items, bundle_max_zip())) {
+        case Result.Err(problem): { bundle_fail("could not create ZIP within the configured limits", 3); }
+        case Result.Ok(bytes): {
+            let digest = bundle_sha(bytes);
+            if (!stdout_put(bytes)) { bundle_fail("could not write ZIP to stdout", 3); }
+            if (!stderr_line(digest)) { exit(3); }
+        }
+    }
+}
+
+func bundle_restore() {
+    if (argc() != 5) { bundle_usage(); }
+    let expected = arg(1);
+    let parent = arg(3);
+    let leaf = arg(4);
+    if (!bundle_valid_hex(expected)) { bundle_fail("expected 64 lowercase hexadecimal SHA-256 digits", 2); }
+    if (!bundle_safe_name(leaf) || len(parent) == 0 || len(parent) > 1024) {
+        bundle_fail("invalid restore destination", 2);
+    }
+    let bytes = bundle_bytes(arg(2), bundle_max_zip(), "cannot read archive within byte limit");
+    if (bundle_sha(bytes) != expected) { bundle_fail("SHA-256 mismatch; nothing restored", 4); }
+    match (archive_lib.restore_zip(bytes, parent, leaf, bundle_max_files(), 64, to_i64(bundle_max_payload()))) {
+        case Result.Err(problem): {
+            if (problem.code == archive_lib.RestoreCode.AlreadyExists) {
+                bundle_fail("destination already exists; nothing replaced", 5);
+            }
+            bundle_fail(f"ZIP rejected or restore failed at archive byte {problem.position}", 3);
+        }
+        case Result.Ok(plan): {
+            let members = plan.members;
+            let written = plan.bytes;
+            if (!stdout_put(f"restored {members} members, {written} bytes\n")) { exit(3); }
+        }
+    }
+}
+
+if (argc() == 0) { bundle_usage(); }
+let command = arg(0);
+if (command == "pack") { bundle_pack(); }
+else if (command == "restore") { bundle_restore(); }
+else { bundle_usage(); }
