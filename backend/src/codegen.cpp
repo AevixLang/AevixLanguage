@@ -862,14 +862,19 @@ void CodeGenerator::register_enum(const EnumDecl& ed) {
         PayloadLayout layout;
         layout.types = ed.payload_types;
         std::vector<llvm::Type*> fields{builder->getInt32Ty()};
-        for (const auto& type : layout.types) {
+        for (std::size_t i = 0; i < layout.types.size(); ++i) {
+            const auto& type = layout.types[i];
             layout.slots.push_back(type.empty() ? 0u : static_cast<unsigned>(fields.size()));
             if (!type.empty()) {
                 const auto base = base_type_of(type);
                 const bool primitive = is_numeric_type_name(base) || base == "bool" || base == "string";
                 const bool primitive_shape = type == base || type == base + "[]";
                 const bool unit_enum = type != ed.name && is_enum(type) && !payload_layouts_.count(type);
-                if (!(primitive && primitive_shape) && !unit_enum && !plain_payload_records_.count(type))
+                const bool optional_success = i == 0 &&
+                    aevix_builtin_sum::is_kind(ed.name, "Result") &&
+                    aevix_builtin_sum::is_kind(type, "Option") && payload_layouts_.count(type);
+                if (!(primitive && primitive_shape) && !unit_enum &&
+                    !plain_payload_records_.count(type) && !optional_success)
                     error("Unsupported enum payload type " + type);
                 auto* ir = llvm_type_from_name(type);
                 fields.push_back(ir);
@@ -4663,6 +4668,11 @@ void CodeGenerator::generate_program(const Program& program,
             register_struct(structure);
             plain_payload_records_.insert(structure.name);
         }
+    }
+    for (const auto& stmt : program.body) {
+        if (stmt->kind == Stmt::Kind::EnumDecl && stmt->enum_decl && tagged_enum(*stmt->enum_decl) &&
+            aevix_builtin_sum::is_kind(stmt->enum_decl->name, "Option"))
+            register_enum(*stmt->enum_decl);
     }
     for (const auto& stmt : program.body) {
         if (stmt->kind == Stmt::Kind::EnumDecl && stmt->enum_decl && tagged_enum(*stmt->enum_decl))

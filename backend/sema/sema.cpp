@@ -1943,14 +1943,18 @@ bool Checker::run() {
     }
     // Validate after collecting all enum declarations so nominal error kinds
     // are independent of source/module order. Records are allowed only
-    // when all their fields are primitive or unit enum values; nested
-    // sums and recursive by-value layouts remain outside this contract.
+    // when all their fields are primitive or unit enum values. Only the
+    // built-in Result may nest Option in its successful payload.
     for (size_t i = 0; i < program_.body.size(); ++i) {
         const auto& stmt = *program_.body[i];
         if (stmt.kind != Stmt::Kind::EnumDecl || !stmt.enum_decl) continue;
         current_file_ = source_for(i);
-        for (const auto& payload : stmt.enum_decl->payload_types) {
-            if (payload.empty() || is_primitive(payload) ||
+        for (std::size_t j = 0; j < stmt.enum_decl->payload_types.size(); ++j) {
+            const auto& payload = stmt.enum_decl->payload_types[j];
+            const bool optional_success = j == 0 &&
+                aevix_builtin_sum::is_kind(stmt.enum_decl->name, "Result") &&
+                aevix_builtin_sum::is_kind(payload, "Option") && payload_enums_.count(payload);
+            if (optional_success || payload.empty() || is_primitive(payload) ||
                 (is_slice(payload) && is_primitive(element_type(payload))) ||
                 (enums_.count(payload) && !payload_enums_.count(payload)) ||
                 is_plain_payload_record(payload))

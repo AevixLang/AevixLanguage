@@ -98,7 +98,7 @@ private:
 
     std::string parse_sum_type(const std::string& kind) {
         expect_type_angle(TokType::LT, "expected '<'");
-        BuiltinSum sum{kind, {parse_type_name(false)}};
+        BuiltinSum sum{kind, {parse_type_name(false, kind == "Result")}};
         if (kind == "Result") {
             expect(TokType::COMMA, "Result takes two type arguments: Result<T,E>");
             sum.arguments.push_back(parse_type_name(false));
@@ -107,13 +107,22 @@ private:
         return sum.spelling();
     }
 
-    bool looks_like_type_suffix(std::size_t at, TokType following) const {
+    bool looks_like_type_suffix(std::size_t at, TokType following, bool nested_option = false) const {
         if (at >= tokens.size() || tokens[at].type != TokType::LT) return false;
         // A constructor or pattern needs the dot immediately after the type
         // arguments. Without it, '<' remains the ordinary comparison token.
+        unsigned level = 0;
         for (std::size_t i = at + 1; i + 1 < tokens.size(); ++i) {
             switch (tokens[i].type) {
-                case TokType::GT: return tokens[i + 1].type == following;
+                case TokType::LT:
+                    if (!nested_option || level || i != at + 2 || tokens[i - 1].value != "Option")
+                        return false;
+                    ++level;
+                    break;
+                case TokType::GT:
+                    if (level == 0) return tokens[i + 1].type == following;
+                    --level;
+                    break;
                 case TokType::LBRACKET: case TokType::RBRACKET:
                 case TokType::NUMBER: case TokType::IDENT:
                 case TokType::COMMA: case TokType::DOT:
@@ -141,15 +150,15 @@ private:
         return application.spelling();
     }
 
-    std::string parse_type_name(bool allow_sum = true) {
+    std::string parse_type_name(bool allow_sum = true, bool allow_option = false) {
         std::string name;
         if (is_type_keyword(peek().type)) {
             name = advance().value;
         } else if (check(TokType::IDENT)) {
             name = advance().value;
             if (is_builtin_sum(name) && check(TokType::LT)) {
-                if (!allow_sum)
-                    throw SourceError("nested Result and Option types are not supported", peek().line, peek().col);
+                if (!allow_sum && !(allow_option && name == "Option"))
+                    throw SourceError("only Option as the success value of Result may be nested", peek().line, peek().col);
                 return parse_sum_type(name);
             }
             // Qualified type from an aliased import: `ns.Type`. The importer
@@ -868,7 +877,7 @@ private:
         int sl = peek().line, sc = peek().col;
 
         Token name = expect(TokType::IDENT, "expected identifier");
-        if (is_builtin_sum(name.value) && looks_like_type_suffix(pos, TokType::DOT))
+        if (is_builtin_sum(name.value) && looks_like_type_suffix(pos, TokType::DOT, name.value == "Result"))
             name.value = parse_sum_type(name.value);
         ExprPtr result = std::make_shared<Expr>(Expr{Variable{name.value}, sl, sc});
         return parse_suffixes(result);

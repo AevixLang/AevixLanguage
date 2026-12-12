@@ -328,11 +328,13 @@ inline void materialize_builtin_sums(Program& program) {
     std::vector<std::pair<StmtPtr, std::string>> generated;
     for (std::size_t i = 0; i < program.body.size(); ++i) {
         const auto& original = program.body[i];
-        RenameFn intern = [&](const std::string& spelling) -> std::string {
-            const auto sum = read_builtin_sum(spelling);
+        RenameFn intern;
+        intern = [&](const std::string& spelling) -> std::string {
+            auto sum = read_builtin_sum(spelling);
             if (!sum) return "";
             const auto internal = sum->internal_name();
             if (seen.insert(internal).second) {
+                for (auto& payload : sum->arguments) rename_type(intern, payload);
                 EnumDecl declaration;
                 declaration.name = internal;
                 if (sum->kind == "Option") {
