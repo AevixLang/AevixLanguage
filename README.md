@@ -40,7 +40,7 @@ Aevix aims to push beyond existing languages by combining:
   how to reproduce correctness and performance checks.
 
 ### Known boundaries
-- Collections are monomorphic (`int`/`string` variants); general-purpose generics are not supported.
+- Standard collections support concrete generic elements. Generic functions can infer unambiguous types from their arguments; explicit type arguments remain available.
 - Remote packages come from git tags and HTTP registries; installs verify checksums.
 - Functions are top-level only (no closures). This is a deliberate language rule.
 
@@ -260,7 +260,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 - `func` declarations are allowed only at the top level of a file.
 - `import` is top-level only. Without `as`, imported declarations merge globally; `import "mod" as mod;` scopes them behind the alias (`mod.fn()`, `mod.Type`, `mod.Color.red`).
 - Package imports (`name:module`) resolve against a project `aevix.lock` authored by `aevix-pm`. Local `path`, remote `git` and HTTP registry dependencies are supported.
-- Collections are monomorphic (`int`/`string` variants); general-purpose generics are not supported.
+- Standard collections support concrete generic elements. Generic functions can infer unambiguous types from their arguments; explicit type arguments remain available.
 - The arena grows on demand. An epoch restores the saved allocation point and releases mappings opened after it.
 - `hot` accelerates loops (cache-line aligned slots, vectorize/unroll
   metadata consumed by the pipeline's `opt -O2` stage, allocation prefetch)
