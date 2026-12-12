@@ -466,6 +466,9 @@ private:
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
+            {"process_spawn_raw", "string"},
+            {"process_wait_raw", "string"},
+            {"process_release_raw", "string"},
             {"net_tcp_listen_loopback_raw", "int"},
             {"net_tcp_listen_literal_raw", "int"},
             {"net_tcp_local_port_raw", "int"},
@@ -1486,17 +1489,32 @@ std::string Checker::check_call(Call* c) {
             }
             return bi->second;
         }
-        if (name == "process_capture_raw") {
-            if (c->args.size() != 4) {
-                error("process_capture_raw() expects an executable, string[] arguments, timeout and limit", c->line, c->col);
+        if (name == "process_capture_raw" || name == "process_spawn_raw") {
+            const bool capture = name == "process_capture_raw";
+            if (c->args.size() != (capture ? 4u : 2u)) {
+                error(capture ? "process_capture_raw() expects an executable, string[] arguments, timeout and limit"
+                              : "process_spawn_raw() expects an executable and string[] arguments", c->line, c->col);
                 return "string";
             }
             if (infer(c->args[0].get()) != "string" || !assignable_expr("string[]", c->args[1].get()))
-                error("process_capture_raw() expects a string executable and string[] arguments", c->line, c->col);
-            for (std::size_t i = 2; i < 4; ++i) {
+                error(name + "() expects a string executable and string[] arguments", c->line, c->col);
+            for (std::size_t i = 2; i < c->args.size(); ++i) {
                 const auto type = infer(c->args[i].get());
                 if (type != "int" && type != "i32")
                     error("process_capture_raw() timeout and limit must be int", c->line, c->col);
+            }
+            return "string";
+        }
+        if (name == "process_wait_raw" || name == "process_release_raw") {
+            const auto count = name == "process_wait_raw" ? 2u : 1u;
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " int argument(s)", c->line, c->col);
+                return "string";
+            }
+            for (const auto& arg : c->args) {
+                const auto type = infer(arg.get());
+                if (type != "int" && type != "i32")
+                    error(name + "() expects int arguments", c->line, c->col);
             }
             return "string";
         }

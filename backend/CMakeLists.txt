@@ -112,6 +112,8 @@ set_target_properties(aevix-unicode PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/unicode"
     ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/unicode")
 
+add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND
+    DEPENDS src/aevix_child.inc src/aevix_child.h src/aevix_child_adapter.inc)
 
 
 add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND

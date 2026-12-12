@@ -1,0 +1,46 @@
+import "std:process" as p;
+import "std:io" as io;
+
+match (p.spawn("./child-helper", ["wait", "literal ; $value *"])) {
+    case Result.Ok(child): {
+        let copy = child;
+        match (p.wait_with_timeout(child, 0)) {
+            case p.ChildWait.TimedOut: {}
+            default: { exit(81); }
+        }
+        match (p.wait_with_timeout(copy, 25)) {
+            case p.ChildWait.TimedOut: {}
+            default: { exit(82); }
+        }
+        match (p.release(copy)) {
+            case Result.Err(issue): { assert(issue.error == p.ChildError.Running); }
+            default: { exit(83); }
+        }
+        assert(io.write_file("release-gate", "go"));
+        match (p.wait_with_timeout(child, 5000)) {
+            case p.ChildWait.Exited(code): { assert(code == 37); }
+            default: { exit(84); }
+        }
+        match (p.wait_with_timeout(copy, 0)) {
+            case p.ChildWait.Exited(code): { assert(code == 37); }
+            default: { exit(85); }
+        }
+        match (p.release(child)) {
+            case Result.Ok(ok): { assert(ok); }
+            default: { exit(86); }
+        }
+        match (p.wait_with_timeout(copy, 0)) {
+            case p.ChildWait.Failed(issue): { assert(issue.error == p.ChildError.Stale); }
+            default: { exit(87); }
+        }
+    }
+    default: { exit(88); }
+}
+match (p.spawn("child-helper", ["capture", "literal ; $value *"])) {
+    case Result.Err(issue): { assert(issue.error == p.ChildError.InvalidArgument); }
+    default: { exit(89); }
+}
+let captured = p.run("./child-helper", ["capture", "literal ; $value *"], 5000, 100);
+assert(captured.state == p.ProcessState.Exited && captured.detail == 42);
+assert(captured.stdout == "literal ; $value *" && captured.stderr == "stderr");
+print "managed process ok";

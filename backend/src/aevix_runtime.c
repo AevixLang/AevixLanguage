@@ -251,6 +251,8 @@ int32_t __aevix_write_file(const uint8_t* path, const uint8_t* data, int32_t len
 static int aevix_stdin_line_used;
 #include "aevix_terminal_input.inc"
 #include "aevix_process.inc"
+#include "aevix_child.inc"
+#include "aevix_child_adapter.inc"
 #include "aevix_net_tcp.inc"
 #include "aevix_net_udp.inc"
 /* Ownership transfer to the optional TLS archive. The old TCP token

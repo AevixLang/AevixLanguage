@@ -1234,6 +1234,9 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
+            {"process_spawn_raw", "string"},
+            {"process_wait_raw", "string"},
+            {"process_release_raw", "string"},
             {"net_tcp_listen_loopback_raw", "int"},
             {"net_tcp_listen_literal_raw", "int"},
             {"net_tcp_local_port_raw", "int"},
@@ -2691,26 +2694,43 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return make_string_slice(builder->CreateLoad(ptr, result_data),
                                      builder->CreateLoad(i32, result_size));
         }
-        if (call->callee == "process_capture_raw") {
-            if (call->args.size() != 4) error("process_capture_raw() has invalid arity");
-            auto* filename = coerce_expr_to(call->args[0], "string");
-            auto* args = coerce_expr_to(call->args[1], "string[]");
-            auto* timeout = generate_expr(call->args[2]);
-            auto* limit = generate_expr(call->args[3]);
-            if (!filename || !args || !timeout || !limit) return nullptr;
+        if (call->callee == "process_capture_raw" || call->callee == "process_spawn_raw" ||
+            call->callee == "process_wait_raw" || call->callee == "process_release_raw") {
+            const bool capture = call->callee == "process_capture_raw";
+            const bool spawn = call->callee == "process_spawn_raw";
+            const bool wait = call->callee == "process_wait_raw";
+            const auto arity = capture ? 4u : (spawn || wait ? 2u : 1u);
+            if (call->args.size() != arity) error(call->callee + "() has invalid arity");
             auto* ptr = builder->getPtrTy();
             auto* i32 = builder->getInt32Ty();
-            if (!is_string_slice(filename->getType()) ||
-                args->getType() != slice_type_for("string[]") ||
-                timeout->getType() != i32 || limit->getType() != i32)
-                error("process capture arguments do not match the runtime ABI");
+            std::vector<llvm::Value*> args;
+            if (capture || spawn) {
+                auto* filename = coerce_expr_to(call->args[0], "string");
+                auto* argv = coerce_expr_to(call->args[1], "string[]");
+                if (!filename || !argv) return nullptr;
+                if (!is_string_slice(filename->getType()) || argv->getType() != slice_type_for("string[]"))
+                    error("process arguments do not match the runtime ABI");
+                args = {builder->CreateExtractValue(filename, 0), builder->CreateExtractValue(filename, 1),
+                        builder->CreateExtractValue(argv, 0), builder->CreateExtractValue(argv, 1)};
+            }
+            for (std::size_t i = (capture || spawn ? 2u : 0u); i < arity; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (value->getType() != i32) error("process arguments do not match the runtime ABI");
+                args.push_back(value);
+            }
             auto* result_data = create_alloca(ptr, nullptr, "process.result.ptr");
             auto* result_size = create_alloca(i32, nullptr, "process.result.size");
-            auto native_capture = module->getOrInsertFunction("__aevix_process_capture_blob",
-                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, ptr, i32, i32, i32, ptr, ptr}, false));
-            builder->CreateCall(native_capture, {builder->CreateExtractValue(filename, 0),
-                builder->CreateExtractValue(filename, 1), builder->CreateExtractValue(args, 0),
-                builder->CreateExtractValue(args, 1), timeout, limit, result_data, result_size});
+            args.push_back(result_data);
+            args.push_back(result_size);
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            const char* symbol = capture ? "__aevix_process_capture_blob" : spawn ? "__aevix_process_spawn_blob" :
+                                 wait ? "__aevix_process_wait_blob" : "__aevix_process_release_blob";
+            // Leave all process calls effectful: waiting can reap, and release consumes the handle.
+            auto native = module->getOrInsertFunction(symbol,
+                llvm::FunctionType::get(builder->getVoidTy(), signature, false));
+            builder->CreateCall(native, args);
             return make_string_slice(builder->CreateLoad(ptr, result_data),
                                      builder->CreateLoad(i32, result_size));
         }
