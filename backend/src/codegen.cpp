@@ -1240,6 +1240,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"net_tcp_receive_raw", "string"},
             {"net_tcp_send_raw", "int"},
             {"https_get_raw", "string"},
+            {"gzip_transform_raw", "string"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -2357,6 +2358,25 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 
+        if (call->callee == "gzip_transform_raw") {
+            if (call->args.size() != 3) error("gzip_transform_raw() has invalid arity");
+            auto* bytes = coerce_expr_to(call->args[0], "string");
+            auto* cap = generate_expr(call->args[1]);
+            auto* mode = generate_expr(call->args[2]);
+            if (!bytes || !cap || !mode) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(bytes->getType()) || cap->getType() != i32 || mode->getType() != i32)
+                error("gzip arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "gzip.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "gzip.result.size");
+            auto transform = module->getOrInsertFunction("__aevix_gzip_transform_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(transform, {builder->CreateExtractValue(bytes, 0),
+                builder->CreateExtractValue(bytes, 1), cap, mode, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
         if (call->callee == "https_get_raw") {
             if (call->args.size() != 4) error("https_get_raw() has invalid arity");
             auto* url = coerce_expr_to(call->args[0], "string");
