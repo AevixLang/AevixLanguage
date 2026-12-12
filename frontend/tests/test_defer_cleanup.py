@@ -190,8 +190,8 @@ print run();
     )
     assert backend.returncode == 0, backend.stderr
     body = backend.stdout.split("define i32 @__aevix_user_run()", 1)[1].split("}", 1)[0]
-    calls = re.findall(r"call void @(mark|__aevix_epoch_end)\(i32 ([^)]+)\)", body)
-    assert [name for name, _ in calls] == ["mark", "__aevix_epoch_end", "mark", "__aevix_epoch_end"]
+    calls = re.findall(r"call void @(__aevix_user_mark|__aevix_epoch_end)\(i32 ([^)]+)\)", body)
+    assert [name for name, _ in calls] == ["__aevix_user_mark", "__aevix_epoch_end", "__aevix_user_mark", "__aevix_epoch_end"]
     assert calls[0][1] == "20"
     assert calls[2][1] == "10"
     assert calls[1][1] != calls[3][1]
