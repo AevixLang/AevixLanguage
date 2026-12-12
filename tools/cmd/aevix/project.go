@@ -16,6 +16,7 @@ type projectConfig struct {
 	root       string
 	entry      string
 	tests      []string
+	expect     map[string]projectTestExpectation
 	linkFiles  []string
 	signatures map[string]nativeSignature
 }
@@ -70,11 +71,17 @@ func parseProjectManifest(data []byte) (projectConfig, error) {
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section = strings.TrimSpace(line[1 : len(line)-1])
-			if section == "build" || section == "test" || section == "native" {
+			if section == "build" || section == "test" || section == "native" || section == "test.stdout" || section == "test.exit" {
 				if seen[section] {
 					return cfg, fmt.Errorf("line %d: duplicate [%s] section", i+1, section)
 				}
 				seen[section] = true
+			}
+			continue
+		}
+		if section == "test.stdout" || section == "test.exit" {
+			if err := cfg.parseTestExpectation(section, line); err != nil {
+				return cfg, fmt.Errorf("line %d: %w", i+1, err)
 			}
 			continue
 		}
@@ -348,9 +355,15 @@ func executeProjectTests(options projectTestOptions) error {
 	if len(project.tests) == 0 {
 		return fmt.Errorf("list at least one project test in [test] files")
 	}
-	type testSource struct{ label, source string }
+	type testSource struct {
+		label, source string
+		expect        projectTestExpectation
+		stdout        []byte
+	}
 	selected := make([]testSource, 0, len(project.tests))
 	seen := make(map[string]bool)
+	listed := make(map[string]bool)
+	expectationBytes := 0
 	for _, path := range project.tests {
 		source, err := project.resolveSource(path)
 		if err != nil {
@@ -360,8 +373,24 @@ func executeProjectTests(options projectTestOptions) error {
 			return fmt.Errorf("duplicate test %q", path)
 		}
 		seen[source] = true
+		key := filepath.Clean(path)
+		listed[key] = true
 		if options.matches(path) {
-			selected = append(selected, testSource{label: path, source: source})
+			expect := project.expect[key]
+			stdout, err := project.expectedTestStdout(expect)
+			if err != nil {
+				return fmt.Errorf("test %q: %w", path, err)
+			}
+			expectationBytes += len(stdout)
+			if expectationBytes > 64<<20 {
+				return fmt.Errorf("selected stdout fixtures exceed 64 MiB; use --filter")
+			}
+			selected = append(selected, testSource{label: path, source: source, expect: expect, stdout: stdout})
+		}
+	}
+	for path := range project.expect {
+		if !listed[path] {
+			return fmt.Errorf("test expectation %q has no corresponding entry in [test] files", path)
 		}
 	}
 	if len(selected) == 0 {
@@ -377,7 +406,7 @@ func executeProjectTests(options projectTestOptions) error {
 		label := test.label
 		program, err := buildProject(test.source, false, "", false, false, profileOptions{}, os.Stderr, true, nativeBuildInputs{linkFiles, project.signatures})
 		if err == nil {
-			err = runProjectTestProgram(program, project.root, options.timeout)
+			err = runProjectTestWithExpectation(program, project.root, options.timeout, test.expect, test.stdout)
 			_ = os.RemoveAll(filepath.Dir(program))
 		}
 		if err != nil {

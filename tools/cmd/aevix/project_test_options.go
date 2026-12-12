@@ -50,6 +50,10 @@ func (opts projectTestOptions) matches(label string) bool {
 }
 
 func runProjectTestProgram(program, dir string, timeout time.Duration) error {
+	return runProjectTestProgramTo(program, dir, timeout, os.Stdout)
+}
+
+func runProjectTestProgramTo(program, dir string, timeout time.Duration, stdout io.Writer) error {
 	ctx := context.Background()
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -57,7 +61,12 @@ func runProjectTestProgram(program, dir string, timeout time.Duration) error {
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, program)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, os.Stdout, os.Stderr
+	// A descendant holding the capture pipe open must not hang the runner
+	// after the test executable exits or is killed at its deadline.
+	if stdout != os.Stdout {
+		cmd.WaitDelay = 250 * time.Millisecond
+	}
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, stdout, os.Stderr
 	err := cmd.Run()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("test exceeded %s: %w", timeout, context.DeadlineExceeded)

@@ -63,3 +63,23 @@ This pass normalizes whitespace and indentation without reflowing lines or
 rewriting source tokens. Comments and the exact spelling of strings remain
 unchanged. All selected files are checked before rewriting; syntax errors
 leave them untouched.
+
+To assert output and exit status, add either optional table to your manifest:
+
+```toml
+[test]
+files = ["tests/read_bad_save.aev"]
+
+[test.stdout]
+"tests/read_bad_save.aev" = "tests/expected/read_bad_save.txt"
+
+[test.exit]
+"tests/read_bad_save.aev" = 2
+```
+
+The stdout fixture is a regular file inside the project. Its bytes, including
+the final newline, must match exactly. Output is checked rather than printed
+when this expectation is set. Stderr is unchanged. The capture limit is
+4 MiB per test; an oversized response fails. If an exit status is not listed,
+the test must exit normally with zero as before. A signal, timeout, or compiler
+failure does not satisfy an expected exit status.
