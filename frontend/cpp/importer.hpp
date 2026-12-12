@@ -4,6 +4,7 @@
 #include "lock.hpp"
 #include "parser.hpp"
 #include "lexer.hpp"
+#include "generic_inference.hpp"
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -248,7 +249,13 @@ inline void materialize_user_generics(Program& program) {
         }
     }
 
+    GenericCallInference inference(program);
     auto visit = [&](StmtPtr stmt, const std::string& source, const GenericOrigin* parent) {
+        try {
+            inference.statement(stmt);
+        } catch (const SourceError& e) {
+            throw ImportError(e.what(), source, e.line, e.col);
+        }
         RenameFn intern = [&](const std::string& spelling) -> std::string {
             const auto application = read_applied_type(spelling);
             if (!application || is_builtin_sum(application->kind)) return "";
