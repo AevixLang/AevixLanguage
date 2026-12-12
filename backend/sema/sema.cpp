@@ -462,6 +462,7 @@ private:
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
+            {"entropy_bytes_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
@@ -1389,6 +1390,16 @@ std::string Checker::check_call(Call* c) {
                 const auto type = infer(c->args[i].get());
                 if (i == 0 ? type != "string" : (type != "int" && type != "i32"))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "entropy_bytes_raw") {
+            if (c->args.size() != 1) {
+                error(name + "() expects one argument", c->line, c->col);
+            } else {
+                const auto type = infer(c->args[0].get());
+                if (type != "int" && type != "i32")
+                    error(name + "() count must be int or i32", c->line, c->col);
             }
             return bi->second;
         }

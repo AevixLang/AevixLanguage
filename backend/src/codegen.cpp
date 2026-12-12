@@ -1230,6 +1230,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
+            {"entropy_bytes_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
@@ -2506,6 +2507,23 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return make_string_slice(builder->CreateLoad(ptr, result_data),
                                      builder->CreateLoad(i32, result_size));
         }
+        if (call->callee == "entropy_bytes_raw") {
+            if (call->args.size() != 1) error("entropy_bytes_raw() expects one argument");
+            auto* count = generate_expr(call->args[0]);
+            if (!count) return nullptr;
+            if (count->getType() != builder->getInt32Ty()) error("entropy_bytes_raw() count must be int or i32");
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* data = create_alloca(ptr, nullptr, "entropy.result.ptr");
+            auto* length = create_alloca(i32, nullptr, "entropy.result.size");
+            auto read = module->getOrInsertFunction("__aevix_entropy_bytes_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {i32, ptr, ptr}, false));
+            // An observable OS read: no readonly, readnone or speculatable attributes.
+            builder->CreateCall(read, {count, data, length});
+            return make_string_slice(builder->CreateLoad(ptr, data),
+                                     builder->CreateLoad(i32, length));
+        }
+
         if (call->callee == "tls_context_raw" || call->callee == "tls_context_close_raw" ||
             call->callee == "tls_accept_raw" || call->callee == "tls_session_close_raw" ||
             call->callee == "tls_receive_raw" || call->callee == "tls_send_raw") {

@@ -280,6 +280,10 @@ int __aevix_net_take_for_tls(int32_t token) {
 #include "aevix_fs.inc"
 #include "aevix_rooted_output.inc"
 
+/* Keep entropy in the single runtime translation unit used by all bundles. */
+#include "aevix_entropy.c"
+#include "entropy-adapter.inc"
+
 static int aevix_terminal_keys_owns_input(void) {
 #if defined(_WIN32)
     return 0;

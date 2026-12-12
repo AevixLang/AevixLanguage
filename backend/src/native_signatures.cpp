@@ -50,6 +50,7 @@ bool reserved_native_symbol(std::string_view name) {
     static const std::set<std::string_view> reserved = {
         "_start", "main", "printf", "strlen", "memcpy", "memmove", "memset", "memcmp",
         "aevix_assert", "aevix_rand",
+        "entropy_bytes_raw",
         "time_monotonic_ns", "time_sleep_ns",
         "time_realtime_raw",
         "task_pair_i64", "task_pool_open", "task_submit_i64", "task_cancel", "task_take_i64", "task_pool_close", "len", "argc", "arg", "read", "write", "input", "file_open", "file_create",

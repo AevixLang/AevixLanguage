@@ -101,6 +101,9 @@ add_custom_target(aevix-runtime ALL DEPENDS ${RUNTIME_OBJ})
 add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND DEPENDS src/aevix_wallclock.inc)
 
 
+add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND
+    DEPENDS src/aevix_entropy.c src/aevix_entropy.h src/entropy-adapter.inc)
+
 # TLS uses an explicit OpenSSL 3 prefix verified by the distribution
 # builder. Plain source builds and old installed toolchains need no TLS.
 set(AEVIX_OPENSSL_PREFIX "" CACHE PATH "Verified static OpenSSL 3 prefix")
