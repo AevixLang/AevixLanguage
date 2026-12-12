@@ -17,3 +17,24 @@ if (!sum.ok) {
 }
 print sum.value;
 ```
+
+On the native LLVM backend the checked operations use the compiler's signed
+overflow intrinsics. No division is used to check multiplication. The result
+contract stays the same: overflow returns false and zero.
+
+For floating-point math, `std:math.fused_multiply_add(x, y, z)` explicitly
+computes `x*y+z` with one final rounding. It can produce a different (more
+accurate) value than separate multiplication and addition near cancellation.
+Ordinary expressions are not implicitly rewritten to use it; this does not
+enable fast-math.
+
+## Reproducing the native benchmark
+
+Build [checked_math.aev](../tools/benchmarks/checked_math.aev) twice in release
+mode, with the baseline and candidate toolchains or standard libraries. Then
+pass the two executable paths to
+[measure_checked_math.py](../tools/benchmarks/measure_checked_math.py).
+The script excludes compilation, warms both binaries, interleaves their
+runs, and verifies that the output checksums and successful-operation
+counts agree. Run on a quiet machine. Results are specific to the workload,
+backend, flags and host; they are not estimates for other math functions.

@@ -1223,6 +1223,8 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
         static const std::map<std::string, std::string> builtin_returns = {
             {"time_monotonic_ns", "i64"}, {"time_sleep_ns", "int"},
             {"time_realtime_raw", "string"},
+            {"math_sadd_overflow_raw", "bool"}, {"math_smul_overflow_raw", "bool"},
+            {"math_fma_raw", "float"},
             {"task_pair_i64", "int"},
             {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"}, {"task_pool_close", "int"},
             {"len", "int"}, {"argc", "int"}, {"arg", "string"}, {"read", "string"},
@@ -1296,6 +1298,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
     if (auto sub = std::dynamic_pointer_cast<Sub>(e)) return common_numeric_name(expr_type_name(sub->left), expr_type_name(sub->right));
     if (auto mul = std::dynamic_pointer_cast<Mul>(e)) return common_numeric_name(expr_type_name(mul->left), expr_type_name(mul->right));
     if (auto div = std::dynamic_pointer_cast<Div>(e)) return common_numeric_name(expr_type_name(div->left), expr_type_name(div->right));
+    if (auto mod = std::dynamic_pointer_cast<Mod>(e)) return common_numeric_name(expr_type_name(mod->left), expr_type_name(mod->right));
     if (std::dynamic_pointer_cast<CmpOp>(e)) return "bool";
     if (std::dynamic_pointer_cast<And>(e)) return "bool";
     if (std::dynamic_pointer_cast<Or>(e)) return "bool";
@@ -2275,9 +2278,23 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
 
         if (const auto fixed = aevix::fixed_conversion_target(call->callee); !fixed.empty()) {
             if (call->args.size() != 1) error(call->callee + "() expects one argument");
-            auto* number = generate_expr(call->args[0]);
+            const auto& argument = call->args[0];
+            const auto negative = std::dynamic_pointer_cast<Neg>(argument);
+            const auto integer = std::dynamic_pointer_cast<Number>(negative ? negative->value : argument);
+            llvm::Value* number;
+            auto source = expr_type_name(argument);
+            if (integer) {
+                // A fixed conversion supplies the context for an integer
+                // literal. Preserve its full signed magnitude until the
+                // existing conversion and bounds checks choose the width.
+                auto magnitude = llvm::APInt(128, integer->value);
+                if (negative) magnitude = -magnitude;
+                number = builder->getInt(magnitude);
+                source = "i64";  // signed interpretation of the widened constant
+            } else {
+                number = generate_expr(argument);
+            }
             if (!number) return nullptr;
-            const auto source = expr_type_name(call->args[0]);
             const std::string dest(fixed);
             if (dest == "u8" || dest == "i64") {
                 // Preserve legacy integer-only casts with integer bit semantics.
@@ -2795,6 +2812,33 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return builder->CreateCall(f, {av}, call->callee);
         }
 
+        if (call->callee == "math_sadd_overflow_raw" || call->callee == "math_smul_overflow_raw") {
+            if (call->args.size() != 2) error("checked math intrinsic expects two i64 arguments");
+            auto* lhs = generate_expr(call->args[0]);
+            auto* rhs = generate_expr(call->args[1]);
+            if (!lhs || !rhs) return nullptr;
+            auto* i64 = builder->getInt64Ty();
+            if (lhs->getType() != i64 || rhs->getType() != i64) error("checked math arguments must be i64");
+            auto id = call->callee == "math_sadd_overflow_raw"
+                ? llvm::Intrinsic::sadd_with_overflow : llvm::Intrinsic::smul_with_overflow;
+            auto* fn = llvm::Intrinsic::getOrInsertDeclaration(module.get(), id, {i64});
+            auto* pair = builder->CreateCall(fn, {lhs, rhs});
+            return builder->CreateExtractValue(pair, 1, "math.overflow");
+        }
+        if (call->callee == "math_fma_raw") {
+            if (call->args.size() != 3) error("fused multiply-add expects three floating-point arguments");
+            auto* f64 = builder->getDoubleTy();
+            std::vector<llvm::Value*> args;
+            for (const auto& arg : call->args) {
+                auto* value = generate_expr(arg);
+                if (!value) return nullptr;
+                if (value->getType()->isFloatTy()) value = builder->CreateFPExt(value, f64);
+                if (value->getType() != f64) error("fused multiply-add requires floating-point arguments");
+                args.push_back(value);
+            }
+            auto* fn = llvm::Intrinsic::getOrInsertDeclaration(module.get(), llvm::Intrinsic::fma, {f64});
+            return builder->CreateCall(fn, args, "math.fma");
+        }
         if (call->callee == "time_realtime_raw") {
             if (!call->args.empty()) error("time_realtime_raw() expects no arguments");
             auto* ptr = builder->getPtrTy();

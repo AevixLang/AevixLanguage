@@ -454,6 +454,8 @@ private:
             {"arg",    "string"},
             {"time_monotonic_ns", "i64"}, {"time_sleep_ns", "int"},
             {"time_realtime_raw", "string"},
+            {"math_sadd_overflow_raw", "bool"}, {"math_smul_overflow_raw", "bool"},
+            {"math_fma_raw", "float"},
             {"read",   "string"},
             {"write",  "bool"},
             {"input",  "string"},
@@ -1275,8 +1277,16 @@ std::string Checker::check_call(Call* c) {
         if (c->args.size() != 1)
             error("conversion function expects one argument", c->line, c->col);
         else {
+            const bool is_parse = c->callee == "to_int" || c->callee == "to_float";
+            unsigned long long magnitude;
+            bool negative;
+            if (!is_parse && unbox_int_literal(c->args[0].get(), magnitude, negative)) {
+                // A fixed cast supplies the literal's integer context; a
+                // negative literal must not be checked as int beforehand.
+                constant_fits(conversion_target(c->callee), c->args[0].get());
+                return conversion_target(c->callee);
+            }
             std::string t = infer(c->args[0].get());
-            bool is_parse = (c->callee == "to_int" || c->callee == "to_float");
             if (is_parse) {
                 if (t != "string" && !is_numeric(t))
                     error("conversion requires a numeric or string argument", c->line, c->col);
@@ -1298,6 +1308,29 @@ std::string Checker::check_call(Call* c) {
     if (bi != builtins().end()) {
         // Validate argument counts and types for builtins.
         const std::string& name = c->callee;
+        if (name == "math_sadd_overflow_raw" || name == "math_smul_overflow_raw") {
+            if (c->args.size() != 2) {
+                error(name + "() expects two i64 arguments", c->line, c->col);
+                return bi->second;
+            }
+            for (const auto& arg : c->args) {
+                if (infer(arg.get()) != "i64")
+                    error(name + "() requires i64 arguments", arg->line, arg->col);
+            }
+            return bi->second;
+        }
+        if (name == "math_fma_raw") {
+            if (c->args.size() != 3) {
+                error(name + "() expects three floating-point arguments", c->line, c->col);
+                return bi->second;
+            }
+            for (const auto& arg : c->args) {
+                const auto type = infer(arg.get());
+                if (type != "float" && type != "f32" && type != "f64")
+                    error(name + "() requires floating-point arguments", arg->line, arg->col);
+            }
+            return bi->second;
+        }
         if (name == "time_realtime_raw") {
             if (!c->args.empty()) error(name + "() expects no arguments", c->line, c->col);
             return bi->second;
