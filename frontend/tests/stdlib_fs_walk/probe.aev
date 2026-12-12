@@ -1,0 +1,37 @@
+import "std:fs_walk" as walk;
+
+func show_error(problem: walk.Error) {
+    if (problem == walk.Error.InvalidArgument) { print "invalid_argument"; }
+    else if (problem == walk.Error.InvalidPattern) { print "invalid_pattern"; }
+    else if (problem == walk.Error.EntryLimit) { print "entry_limit"; }
+    else if (problem == walk.Error.PathLimit) { print "path_limit"; }
+    else if (problem == walk.Error.WorkLimit) { print "work_limit"; }
+    else if (problem == walk.Error.Missing) { print "missing"; }
+    else if (problem == walk.Error.NotDirectory) { print "not_directory"; }
+    else { print "other"; }
+}
+
+func show(entries: walk.Entries) {
+    if (entries.status != walk.Error.Ok) {
+        show_error(entries.status);
+        exit(30);
+    }
+    let at = 0;
+    while (at < entries.count) {
+        print entries.paths[at];
+        at += 1;
+    }
+}
+
+if (arg(0) == "walk") {
+    show(walk.walk(arg(1), to_int(arg(2)), to_int(arg(3))));
+} else if (arg(0) == "glob") {
+    show(walk.glob(arg(1), arg(2), to_int(arg(3)), to_int(arg(4))));
+} else if (arg(0) == "match") {
+    match (walk.matches(arg(1), arg(2))) {
+        case Result.Ok(value): { print value; }
+        case Result.Err(problem): { show_error(problem); exit(30); }
+    }
+} else {
+    exit(31);
+}
