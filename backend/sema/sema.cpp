@@ -453,6 +453,7 @@ private:
             {"arena_epoch_id", "i64"},
             {"arg",    "string"},
             {"time_monotonic_ns", "i64"}, {"time_sleep_ns", "int"},
+            {"time_realtime_raw", "string"},
             {"read",   "string"},
             {"write",  "bool"},
             {"input",  "string"},
@@ -1291,6 +1292,10 @@ std::string Checker::check_call(Call* c) {
     if (bi != builtins().end()) {
         // Validate argument counts and types for builtins.
         const std::string& name = c->callee;
+        if (name == "time_realtime_raw") {
+            if (!c->args.empty()) error(name + "() expects no arguments", c->line, c->col);
+            return bi->second;
+        }
         if (name == "time_monotonic_ns" || name == "time_sleep_ns") {
             if (name == "time_monotonic_ns") {
                 if (!c->args.empty()) error(name + "() expects no arguments", c->line, c->col);

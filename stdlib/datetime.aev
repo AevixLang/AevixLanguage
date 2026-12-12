@@ -207,3 +207,82 @@ pub func format_rfc3339(value: Instant): Result<string, TimeError> {
         case Result.Err(problem): { return Result<string, TimeError>.Err(problem); }
     }
 }
+
+// Wall time is separate from std:time's monotonic clock.
+pub enum ClockError { Unavailable, System, InvalidReading }
+
+pub func now_utc(): Result<Instant, ClockError> {
+    let wire = time_realtime_raw();
+    if (len(wire) == 1) {
+        let problem = match (byte_at(wire, 0)) {
+            case 1 => ClockError.Unavailable,
+            case 2 => ClockError.System,
+            default => ClockError.InvalidReading
+        };
+        return Result<Instant, ClockError>.Err(problem);
+    }
+    if (len(wire) != 13 || byte_at(wire, 0) != 0 || byte_at(wire, 9) > 59) {
+        return Result<Instant, ClockError>.Err(ClockError.InvalidReading);
+    }
+    // Sign-extend the first octet, then reconstruct within signed i64.
+    let first = byte_at(wire, 1);
+    let seconds = to_i64(first);
+    if (first >= 128) { seconds -= to_i64(256); }
+    let i = 2;
+    while (i < 9) {
+        seconds = seconds * to_i64(256) + to_i64(byte_at(wire, i));
+        i += 1;
+    }
+    let nanos = 0;
+    while (i < 13) {
+        nanos = nanos * 256 + byte_at(wire, i);
+        i += 1;
+    }
+    if (nanos > 999999999) { return Result<Instant, ClockError>.Err(ClockError.InvalidReading); }
+    return Result<Instant, ClockError>.Ok(Instant { seconds, nanos });
+}
+
+// A structured local value with a known, explicit UTC displacement.
+// It intentionally cannot carry a timezone name or daylight-saving policy.
+pub struct FixedDateTime {
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+    nanoseconds: int,
+    offset_minutes: int
+}
+
+func _fixed_offset_valid(minutes: int): bool {
+    return minutes >= -1439 && minutes <= 1439;
+}
+
+pub func from_fixed_offset(value: FixedDateTime): Result<Instant, TimeError> {
+    if (!_fixed_offset_valid(value.offset_minutes)) {
+        return Result<Instant, TimeError>.Err(TimeError.InvalidOffset);
+    }
+    let local = from_utc(UtcDateTime {
+        value.year, value.month, value.day, value.hour, value.minute, value.second, value.nanoseconds
+    })?;
+    let utc_seconds = local.seconds - to_i64(value.offset_minutes) * to_i64(60);
+    if (!_seconds_in_range(utc_seconds)) { return Result<Instant, TimeError>.Err(TimeError.Range); }
+    return Result<Instant, TimeError>.Ok(Instant { utc_seconds, local.nanoseconds });
+}
+
+pub func to_fixed_offset(value: Instant, offset_minutes: int): Result<FixedDateTime, TimeError> {
+    if (!_fixed_offset_valid(offset_minutes)) {
+        return Result<FixedDateTime, TimeError>.Err(TimeError.InvalidOffset);
+    }
+    // Check first: Instant itself can represent the full signed-i64 epoch.
+    if (!_seconds_in_range(value.seconds)) {
+        return Result<FixedDateTime, TimeError>.Err(TimeError.Range);
+    }
+    let local_seconds = value.seconds + to_i64(offset_minutes) * to_i64(60);
+    let local = to_utc(Instant { local_seconds, value.nanoseconds })?;
+    return Result<FixedDateTime, TimeError>.Ok(FixedDateTime {
+        local.year, local.month, local.day, local.hour, local.minute, local.second,
+        local.nanoseconds, offset_minutes
+    });
+}

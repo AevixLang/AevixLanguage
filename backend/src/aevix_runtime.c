@@ -1183,6 +1183,8 @@ double __aevix_floor_f64(double x) { return floor(x); }
 double __aevix_ceil_f64(double x) { return ceil(x); }
 double __aevix_pow_f64(double base, double exp) { return pow(base, exp); }
 
+#include "aevix_wallclock.inc"
+
 /* Time is independent of the arena and the local calendar. POSIX clock
  * samples are converted without overflowing the signed language type. */
 int64_t __aevix_time_monotonic_ns(void) {

@@ -1222,6 +1222,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             return std::string(fixed);
         static const std::map<std::string, std::string> builtin_returns = {
             {"time_monotonic_ns", "i64"}, {"time_sleep_ns", "int"},
+            {"time_realtime_raw", "string"},
             {"task_pair_i64", "int"},
             {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"}, {"task_pool_close", "int"},
             {"len", "int"}, {"argc", "int"}, {"arg", "string"}, {"read", "string"},
@@ -2707,6 +2708,20 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             else if (call->callee == "ceil") iid = llvm::Intrinsic::ceil;
             f = llvm::Intrinsic::getOrInsertDeclaration(module.get(), iid, {builder->getDoubleTy()});
             return builder->CreateCall(f, {av}, call->callee);
+        }
+
+        if (call->callee == "time_realtime_raw") {
+            if (!call->args.empty()) error("time_realtime_raw() expects no arguments");
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* data = create_alloca(ptr, nullptr, "wallclock.result.ptr");
+            auto* length = create_alloca(i32, nullptr, "wallclock.result.size");
+            auto read = module->getOrInsertFunction("__aevix_time_realtime_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, ptr}, false));
+            // An observable OS read: no readonly, readnone or speculatable attributes.
+            builder->CreateCall(read, {data, length});
+            return make_string_slice(builder->CreateLoad(ptr, data),
+                                     builder->CreateLoad(i32, length));
         }
 
         if (call->callee == "time_monotonic_ns" || call->callee == "time_sleep_ns") {
