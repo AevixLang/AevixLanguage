@@ -347,6 +347,20 @@ func executeRun(opts runOptions) error {
 	return runToolIn(workDir, program, opts.args...)
 }
 
+type projectTestReport struct {
+	Schema int                 `json:"schema"`
+	Passed int                 `json:"passed"`
+	Failed int                 `json:"failed"`
+	Tests  []projectTestResult `json:"tests"`
+}
+
+type projectTestResult struct {
+	File    string `json:"file"`
+	Status  string `json:"status"`
+	Stage   string `json:"stage,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
 func executeProjectTests(options projectTestOptions) error {
 	project, err := loadProject(workDir)
 	if err != nil {
@@ -401,23 +415,38 @@ func executeProjectTests(options projectTestOptions) error {
 		return err
 	}
 	workDir = project.root
-	failures := 0
+	report := projectTestReport{Schema: 1, Tests: make([]projectTestResult, 0, len(selected))}
+	testOutput := os.Stdout
+	if options.format == "json" {
+		testOutput = os.Stderr
+	}
 	for _, test := range selected {
 		label := test.label
+		result := projectTestResult{File: filepath.ToSlash(filepath.Clean(label)), Status: "passed"}
 		program, err := buildProject(test.source, false, "", false, false, profileOptions{}, os.Stderr, true, nativeBuildInputs{linkFiles, project.signatures})
+		failureStage := "build"
 		if err == nil {
-			err = runProjectTestWithExpectation(program, project.root, options.timeout, test.expect, test.stdout)
+			failureStage = "run"
+			err = runProjectTestWithExpectation(program, project.root, options.timeout, test.expect, test.stdout, testOutput)
 			_ = os.RemoveAll(filepath.Dir(program))
 		}
 		if err != nil {
-			failures++
+			report.Failed++
+			result.Status, result.Stage, result.Message = "failed", failureStage, err.Error()
 			fmt.Fprintf(os.Stderr, "FAIL %s: %v\n", label, err)
 		} else {
+			report.Passed++
 			fmt.Fprintf(os.Stderr, "PASS %s\n", label)
 		}
+		report.Tests = append(report.Tests, result)
 	}
-	if failures > 0 {
-		return fmt.Errorf("%d of %d tests failed", failures, len(selected))
+	if options.format == "json" {
+		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			return fmt.Errorf("write test report: %w", err)
+		}
+	}
+	if report.Failed > 0 {
+		return fmt.Errorf("%d of %d tests failed", report.Failed, len(selected))
 	}
 	fmt.Fprintf(os.Stderr, "%d project tests passed\n", len(selected))
 	return nil

@@ -31,7 +31,7 @@ func TestParseProjectTestFlags(t *testing.T) {
 		t.Fatalf("default options %+v: %v", opts, err)
 	}
 	for _, args := range [][]string{
-		{"--filter", "["}, {"--timeout", "-1ms"}, {"--timeout", "unknown"}, {"unexpected"}, {"--unknown"},
+		{"--filter", "["}, {"--timeout", "-1ms"}, {"--timeout", "unknown"}, {"--format", "xml"}, {"unexpected"}, {"--unknown"},
 	} {
 		if _, err := parseProjectTestFlags(args); err == nil {
 			t.Errorf("accepted invalid flags %q", args)

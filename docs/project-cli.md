@@ -83,3 +83,10 @@ when this expectation is set. Stderr is unchanged. The capture limit is
 4 MiB per test; an oversized response fails. If an exit status is not listed,
 the test must exit normally with zero as before. A signal, timeout, or compiler
 failure does not satisfy an expected exit status.
+
+Use `aevix test --format json` for CI and tooling. After the manifest and
+selection have been validated, stdout contains one schema-1 JSON report
+with pass/fail totals and results in manifest order. A failed result includes
+the build or run stage and a diagnostic. Compiler logs, uncaptured program
+output, and the human-readable summary go to stderr. The CLI exit status
+still indicates failure.

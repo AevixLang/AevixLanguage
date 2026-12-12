@@ -16,6 +16,7 @@ import (
 type projectTestOptions struct {
 	filter  string
 	timeout time.Duration
+	format  string
 }
 
 func parseProjectTestFlags(args []string) (projectTestOptions, error) {
@@ -24,6 +25,7 @@ func parseProjectTestFlags(args []string) (projectTestOptions, error) {
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&opts.filter, "filter", "", "slash-separated glob matching test paths")
 	flags.DurationVar(&opts.timeout, "timeout", 0, "time limit for each test executable; zero disables")
+	flags.StringVar(&opts.format, "format", "text", "report format: text or json")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
 	}
@@ -37,6 +39,9 @@ func parseProjectTestFlags(args []string) (projectTestOptions, error) {
 	}
 	if opts.timeout < 0 {
 		return opts, errors.New("--timeout cannot be negative")
+	}
+	if opts.format != "text" && opts.format != "json" {
+		return opts, fmt.Errorf("unsupported test report format %q", opts.format)
 	}
 	return opts, nil
 }

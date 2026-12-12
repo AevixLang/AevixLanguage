@@ -607,7 +607,7 @@ func main() {
 		}
 	case "test":
 		options, err := parseProjectTestFlags(cmdArgs)
-		const usage = "Usage: aevix test [--filter GLOB] [--timeout DURATION]"
+		const usage = "Usage: aevix test [--filter GLOB] [--timeout DURATION] [--format text|json]"
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Println(usage)
 			return
@@ -768,7 +768,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  check [file.aev] [--project] [--format json]   Check a file or manifest entry")
 	fmt.Fprintln(os.Stderr, "  build [file.aev] [-o path] [--mode debug|release] [-v] [--stage <name>] [--sos | --sos-report] [--profile-generate | --profile <file>]")
 	fmt.Fprintln(os.Stderr, "  run [file.aev] [-v] [-- args...]    Build and run a source file or manifest entry")
-	fmt.Fprintln(os.Stderr, "  test [--filter GLOB] [--timeout DURATION]  Build and run project tests")
+	fmt.Fprintln(os.Stderr, "  test [--filter GLOB] [--timeout DURATION] [--format text|json]  Run project tests")
 	fmt.Fprintln(os.Stderr, "  selftest [pytest args]  Run the compiler internal test suite")
 	fmt.Fprintln(os.Stderr, "  bench                   Time parse/backend/llc/link and save a baseline to notes/benchmarks.md")
 	fmt.Fprintln(os.Stderr, "  clean                   Remove generated build artifacts")

@@ -109,9 +109,8 @@ func (b *limitedTestOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func runProjectTestWithExpectation(program, dir string, timeout time.Duration, expect projectTestExpectation, expectedStdout []byte) error {
+func runProjectTestWithExpectation(program, dir string, timeout time.Duration, expect projectTestExpectation, expectedStdout []byte, stdout io.Writer) error {
 	var captured limitedTestOutput
-	var stdout io.Writer = os.Stdout
 	if expect.stdoutFile != "" {
 		stdout = &captured
 	}
