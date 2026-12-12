@@ -1,0 +1,29 @@
+import "std:net" as net;
+
+func send(value: int): int { return value + 20; }
+func recv(value: int): int { return value + 40; }
+func socket(value: int): int { return value + 30; }
+
+func local_exchange(): Result<bool, net.NetError> {
+    let listener = net.listen_loopback(net.Family.IPv4, 0, 1)?;
+    defer net.close_listener_on_exit(listener);
+    let at = net.local_port(listener)?;
+    let client = net.connect_literal(net.Family.IPv4, "127.0.0.1", at, 1500)?;
+    defer net.close_connection_on_exit(client);
+    let server = net.accept(listener, 1500)?;
+    defer net.close_connection_on_exit(server);
+    let bytes = net.send_chunk(client, "ok", 1000)?;
+    assert(bytes == 2);
+    match (net.receive(server, 2, 1000)) {
+        case net.ReceiveOutcome.Data(text): { assert(text == "ok"); }
+        default: { exit(2); }
+    }
+    return Result<bool, net.NetError>.Ok(true);
+}
+
+assert(send(1) == 21 && recv(1) == 41 && socket(1) == 31);
+match (local_exchange()) {
+    case Result.Ok(ok): { assert(ok); }
+    case Result.Err(problem): { print problem; exit(3); }
+}
+print "native symbol isolation ok";

@@ -4504,7 +4504,10 @@ void CodeGenerator::declare_func(const FuncDecl& fd) {
     if (!ret_ty) ret_ty = builder->getVoidTy();
 
     auto func_type = llvm::FunctionType::get(ret_ty, param_types, false);
-    auto func = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, fd.name, module.get());
+    // Source functions are not C exports. Keep their linker names out of
+    // libc and native archive namespaces even when source names overlap.
+    auto func = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage,
+                                       "__aevix_user_" + fd.name, module.get());
     functions[fd.name] = func;
     func_params_[fd.name] = fd.params;
     return_type_names_[fd.name] = fd.return_type;
@@ -4752,7 +4755,7 @@ void CodeGenerator::generate_program(const Program& program,
     for (const auto& declaration : native) {
         const auto& name = declaration.first;
         const auto& signature = declaration.second;
-        if (module->getNamedValue(name) || struct_types.count(name) || enum_variants_.count(name) ||
+        if (module->getNamedValue(name) || functions.count(name) || struct_types.count(name) || enum_variants_.count(name) ||
             aevix::reserved_native_symbol(name)) {
             error("native symbol '" + name + "' conflicts with an existing declaration");
         }
@@ -4768,7 +4771,7 @@ void CodeGenerator::generate_program(const Program& program,
         native_functions_.insert(name);
     }
     builder->SetInsertPoint(main_entry_block);
-    if (debug_info_) debug_function(main_func, current_file, 1);
+    if (debug_info_) debug_function(main_func, "main", current_file, 1);
     // Persist argc/argv for argc()/arg() anywhere in the program.
     builder->CreateStore(main_func->getArg(0), argc_global);
     builder->CreateStore(main_func->getArg(1), argv_global);
@@ -4796,7 +4799,8 @@ void CodeGenerator::generate_program(const Program& program,
         if (stmt->kind != Stmt::Kind::FuncDecl || !stmt->func_decl) continue;
         if (debug_info_) {
             debug_source_ = debug_sources_.at(i);
-            debug_function(functions.at(stmt->func_decl->name), debug_source_, std::max(stmt->line, 1));
+            debug_function(functions.at(stmt->func_decl->name), stmt->func_decl->name,
+                           debug_source_, std::max(stmt->line, 1));
         }
         generate_func_decl(*stmt->func_decl);
     }

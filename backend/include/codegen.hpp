@@ -204,7 +204,8 @@ private:
     llvm::DILocalScope* debug_scope_ = nullptr;
     std::size_t debug_scope_depth_ = 0;
     llvm::DIFile* debug_file(const std::string& source);
-    void debug_function(llvm::Function* function, const std::string& source, unsigned line);
+    void debug_function(llvm::Function* function, const std::string& display,
+                        const std::string& source, unsigned line);
     void debug_statement(const Stmt& statement);
     llvm::DIType* debug_scalar_type(const std::string& name, llvm::Type* ty);
     llvm::DIType* debug_record_type(const std::string& name, llvm::Type* ty);
