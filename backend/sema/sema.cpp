@@ -487,6 +487,7 @@ private:
             {"udp_receive_raw", "string"},
             {"dns_resolve_raw", "string"},
             {"https_get_raw", "string"},
+            {"https_request_raw", "string"},
             {"fs_path_raw", "string"},
             {"hash_digest_raw", "string"},
             {"gzip_transform_raw", "string"},
@@ -1457,6 +1458,18 @@ std::string Checker::check_call(Call* c) {
             for (std::size_t i = 0; i < c->args.size(); ++i) {
                 const auto type = infer(c->args[i].get());
                 if (i == 0 ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "https_request_raw") {
+            if (c->args.size() != 6) {
+                error(name + "() expects a method, URL, CA, request body, timeout and body limit", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i >= 1 && i <= 3 ? type != "string" : (type != "int" && type != "i32"))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

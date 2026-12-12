@@ -1,5 +1,6 @@
 import "std:url" as url;
 
+pub enum Method { Get, Head, Post }
 pub enum HttpsCode { InvalidArgument, Unavailable, TimedOut, Certificate, Limit, Io }
 pub struct Response { status: int, body: string }
 
@@ -22,26 +23,45 @@ func _result(input: string): Result<Response, HttpsCode> {
     return Result<Response, HttpsCode>.Err(problem);
 }
 
-func _get(address: string, ca_file: string, timeout_ms: int, body_limit: int): Result<Response, HttpsCode> {
+pub func request_body_limit(): int { return 1048576; }
+
+func _request(method: Method, address: string, ca_file: string, body: string,
+              timeout_ms: int, body_limit: int): Result<Response, HttpsCode> {
     if (timeout_ms < 1 || timeout_ms > 600000 || body_limit < 0 || body_limit > 1048576 ||
-        len(address) > 4096 || len(ca_file) > 1024) {
+        len(address) > 4096 || len(ca_file) > 1024 ||
+        len(body) > request_body_limit() || (method != Method.Post && len(body) != 0)) {
         return Result<Response, HttpsCode>.Err(HttpsCode.InvalidArgument);
     }
     match (url.parse_http(address)) {
         case Result.Ok(parsed): {
             if (!parsed.tls || parsed.has_fragment) { return Result<Response, HttpsCode>.Err(HttpsCode.InvalidArgument); }
-            return _result(https_get_raw(address, ca_file, timeout_ms, body_limit));
+            let method_id = match (method) {
+                case Method.Get => 0,
+                case Method.Head => 1,
+                case Method.Post => 2
+            };
+            return _result(https_request_raw(method_id, address, ca_file, body, timeout_ms, body_limit));
         }
         case Result.Err(problem): { return Result<Response, HttpsCode>.Err(HttpsCode.InvalidArgument); }
     }
 }
 
-pub func get(address: string, timeout_ms: int, body_limit: int): Result<Response, HttpsCode> {
-    return _get(address, "", timeout_ms, body_limit);
+pub func request(method: Method, address: string, body: string, timeout_ms: int,
+                 body_limit: int): Result<Response, HttpsCode> {
+    return _request(method, address, "", body, timeout_ms, body_limit);
 }
 
 // Explicit CA file configuration; verification always stays on.
-pub func get_with_ca_file(address: string, ca_file: string, timeout_ms: int, body_limit: int): Result<Response, HttpsCode> {
+pub func request_with_ca_file(method: Method, address: string, ca_file: string, body: string,
+                              timeout_ms: int, body_limit: int): Result<Response, HttpsCode> {
     if (len(ca_file) == 0) { return Result<Response, HttpsCode>.Err(HttpsCode.InvalidArgument); }
-    return _get(address, ca_file, timeout_ms, body_limit);
+    return _request(method, address, ca_file, body, timeout_ms, body_limit);
+}
+
+pub func get(address: string, timeout_ms: int, body_limit: int): Result<Response, HttpsCode> {
+    return request(Method.Get, address, "", timeout_ms, body_limit);
+}
+
+pub func get_with_ca_file(address: string, ca_file: string, timeout_ms: int, body_limit: int): Result<Response, HttpsCode> {
+    return request_with_ca_file(Method.Get, address, ca_file, "", timeout_ms, body_limit);
 }

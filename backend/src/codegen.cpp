@@ -1255,6 +1255,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"udp_receive_raw", "string"},
             {"dns_resolve_raw", "string"},
             {"https_get_raw", "string"},
+            {"https_request_raw", "string"},
             {"fs_path_raw", "string"},
             {"hash_digest_raw", "string"},
             {"gzip_transform_raw", "string"},
@@ -2582,6 +2583,33 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             auto* result = builder->CreateCall(callee, args);
             if (!receive) return result;
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
+        }
+        if (call->callee == "https_request_raw") {
+            if (call->args.size() != 6) error("https_request_raw() has invalid arity");
+            auto* method = generate_expr(call->args[0]);
+            auto* url = coerce_expr_to(call->args[1], "string");
+            auto* ca = coerce_expr_to(call->args[2], "string");
+            auto* body = coerce_expr_to(call->args[3], "string");
+            auto* timeout = generate_expr(call->args[4]);
+            auto* cap = generate_expr(call->args[5]);
+            if (!method || !url || !ca || !body || !timeout || !cap) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (method->getType() != i32 || !is_string_slice(url->getType()) ||
+                !is_string_slice(ca->getType()) || !is_string_slice(body->getType()) ||
+                timeout->getType() != i32 || cap->getType() != i32)
+                error("HTTPS request arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "https.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "https.result.size");
+            auto native_request = module->getOrInsertFunction("__aevix_https_request_raw",
+                llvm::FunctionType::get(builder->getVoidTy(),
+                    {i32, ptr, i32, ptr, i32, ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(native_request, {method, builder->CreateExtractValue(url, 0),
+                builder->CreateExtractValue(url, 1), builder->CreateExtractValue(ca, 0),
+                builder->CreateExtractValue(ca, 1), builder->CreateExtractValue(body, 0),
+                builder->CreateExtractValue(body, 1), timeout, cap, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
         }
         if (call->callee == "udp_bind_raw" || call->callee == "udp_send_raw" ||
             call->callee == "udp_receive_raw" || call->callee == "udp_local_raw" ||

@@ -5,7 +5,7 @@
 #  endif
 #endif
 #ifdef AEVIX_HAVE_CURL_HEADERS
-/* Standalone prototype: only GET, explicit bounded response; no shells. */
+/* Verified GET, HEAD and bounded binary POST using one fresh easy handle. */
 #include <curl/curl.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum fetch_method { FETCH_GET = 0, FETCH_HEAD = 1, FETCH_POST = 2 };
 enum fetch_status { FETCH_OK, FETCH_INVALID, FETCH_UNSUPPORTED, FETCH_TIMEOUT,
                     FETCH_CERTIFICATE, FETCH_LIMIT, FETCH_IO };
 struct fetch_response { enum fetch_status error; long status; size_t length; unsigned char *body; };
@@ -30,6 +31,8 @@ struct curl_api {
     __typeof__(&curl_easy_getinfo) easy_getinfo;
     __typeof__(&curl_easy_perform) easy_perform;
     __typeof__(&curl_easy_cleanup) easy_cleanup;
+    __typeof__(&curl_slist_append) slist_append;
+    __typeof__(&curl_slist_free_all) slist_free_all;
 };
 static struct curl_api api;
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
@@ -55,6 +58,8 @@ static void fetch_initialize(void) {
     LOAD(easy_getinfo, curl_easy_getinfo);
     LOAD(easy_perform, curl_easy_perform);
     LOAD(easy_cleanup, curl_easy_cleanup);
+    LOAD(slist_append, curl_slist_append);
+    LOAD(slist_free_all, curl_slist_free_all);
 #undef LOAD
     if (api.global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { dlclose(lib); return; }
     const curl_version_info_data *version = api.version_info(CURLVERSION_NOW);
@@ -93,12 +98,27 @@ static int fetch_text_ok(const char *text, size_t len, size_t maximum) {
     return 1;
 }
 
-static struct fetch_response aevix_https_get(const char *url, size_t url_len,
-        const char *ca_path, size_t ca_len, unsigned timeout_ms, size_t cap) {
+static int fetch_https_url_ok(const char *url, size_t len) {
+    if (len < 9 || !fetch_text_ok(url, len, 4096)) return 0;
+    for (size_t i = 0; i < 8; ++i) {
+        const unsigned char ch = (unsigned char)url[i];
+        const unsigned char lower = (ch >= 'A' && ch <= 'Z') ? ch + 'a' - 'A' : ch;
+        if (lower != (unsigned char)"https://"[i]) return 0;
+    }
+    // Raw ABI calls do not go through the Aevix URL parser.
+    return !memchr(url, '#', len);
+}
+
+static struct fetch_response aevix_https_request(int32_t method, const char *url, size_t url_len,
+        const char *ca_path, size_t ca_len, const uint8_t *request, size_t request_len,
+        unsigned timeout_ms, size_t cap) {
     struct fetch_response response = {FETCH_INVALID, 0, 0, NULL};
-    if (!fetch_text_ok(url, url_len, 4096) || url_len < 9
-        || (ca_len && !fetch_text_ok(ca_path, ca_len, 1024)) || timeout_ms < 1 ||
-        timeout_ms > 600000 || cap > 1048576) return response;
+    if (method < FETCH_GET || method > FETCH_POST ||
+        !fetch_https_url_ok(url, url_len) ||
+        (ca_len && !fetch_text_ok(ca_path, ca_len, 1024)) ||
+        (request_len && (!request || method != FETCH_POST)) ||
+        request_len > 1048576 || timeout_ms < 1 || timeout_ms > 600000 ||
+        cap > 1048576) return response;
     char address[4097], ca[1025];
     memcpy(address, url, url_len);
     address[url_len] = 0;
@@ -113,6 +133,7 @@ static struct fetch_response aevix_https_get(const char *url, size_t url_len,
     if (!buffer.body) return response;
     CURL *easy = api.easy_init();
     if (!easy) { free(buffer.body); return response; }
+    struct curl_slist *headers = NULL;
 #define OPTION(key, val) do { if (api.easy_setopt(easy, key, val) != CURLE_OK) goto done; } while (0)
     OPTION(CURLOPT_URL, address);
 #if LIBCURL_VERSION_NUM >= 0x075500
@@ -131,7 +152,23 @@ static struct fetch_response aevix_https_get(const char *url, size_t url_len,
     OPTION(CURLOPT_SSL_VERIFYHOST, 2L);
     OPTION(CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2);
     if (ca_len) OPTION(CURLOPT_CAINFO, ca);
-    OPTION(CURLOPT_HTTPGET, 1L);
+    if (method == FETCH_HEAD) {
+        OPTION(CURLOPT_NOBODY, 1L);
+    } else if (method == FETCH_POST) {
+        // Only fixed headers and an already bounded in-memory body. No
+        // read callback, upload mode, replay on redirects or implicit strlen.
+        headers = api.slist_append(NULL, "Content-Type: application/octet-stream");
+        if (!headers) goto done;
+        struct curl_slist *no_expect = api.slist_append(headers, "Expect:");
+        if (!no_expect) goto done;
+        headers = no_expect;
+        OPTION(CURLOPT_HTTPHEADER, headers);
+        OPTION(CURLOPT_POST, 1L);
+        OPTION(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)request_len);
+        OPTION(CURLOPT_POSTFIELDS, request_len ? (const char *)request : "");
+    } else {
+        OPTION(CURLOPT_HTTPGET, 1L);
+    }
     OPTION(CURLOPT_WRITEFUNCTION, append_body);
     OPTION(CURLOPT_WRITEDATA, &buffer);
     OPTION(CURLOPT_HEADERFUNCTION, count_header);
@@ -150,32 +187,35 @@ static struct fetch_response aevix_https_get(const char *url, size_t url_len,
 done:
 #undef OPTION
     api.easy_cleanup(easy);
+    if (headers) api.slist_free_all(headers);
     free(buffer.body);
     return response;
 }
 
 #endif
 
-void __aevix_https_get_raw(const uint8_t *url, int32_t url_len,
-        const uint8_t *ca, int32_t ca_len, int32_t timeout, int32_t cap,
-        uint8_t **out_ptr, int32_t *out_len) {
+void __aevix_https_request_raw(int32_t method, const uint8_t *url, int32_t url_len,
+        const uint8_t *ca, int32_t ca_len, const uint8_t *request, int32_t request_len,
+        int32_t timeout, int32_t cap, uint8_t **out_ptr, int32_t *out_len) {
     unsigned code = 2;
     unsigned status = 0;
     int32_t len = 0;
     unsigned char *body = NULL;
 #ifdef AEVIX_HAVE_CURL_HEADERS
-    if (url_len < 0 || ca_len < 0 || timeout < 0 || cap < 0) {
+    if (url_len < 0 || ca_len < 0 || request_len < 0 || timeout < 0 || cap < 0) {
         code = FETCH_INVALID;
     } else {
-        struct fetch_response result = aevix_https_get((const char *)url, (size_t)url_len,
-            (const char *)ca, (size_t)ca_len, (unsigned)timeout, (size_t)cap);
+        struct fetch_response result = aevix_https_request(method, (const char *)url, (size_t)url_len,
+            (const char *)ca, (size_t)ca_len, request, (size_t)request_len,
+            (unsigned)timeout, (size_t)cap);
         code = (unsigned)result.error;
         status = (unsigned)result.status;
         len = (int32_t)result.length;
         body = result.body;
     }
 #else
-    (void)url; (void)url_len; (void)ca; (void)ca_len; (void)timeout; (void)cap;
+    (void)method; (void)url; (void)url_len; (void)ca; (void)ca_len;
+    (void)request; (void)request_len; (void)timeout; (void)cap;
 #endif
     uint8_t *blob = __aevix_alloc(len + 3);
     blob[0] = (uint8_t)code;
@@ -185,4 +225,11 @@ void __aevix_https_get_raw(const uint8_t *url, int32_t url_len,
     free(body);
     *out_ptr = blob;
     *out_len = len + 3;
+}
+
+// Preserve the original builtin and native ABI for existing callers.
+void __aevix_https_get_raw(const uint8_t *url, int32_t url_len,
+        const uint8_t *ca, int32_t ca_len, int32_t timeout, int32_t cap,
+        uint8_t **out_ptr, int32_t *out_len) {
+    __aevix_https_request_raw(0, url, url_len, ca, ca_len, NULL, 0, timeout, cap, out_ptr, out_len);
 }
