@@ -12,6 +12,8 @@ struct FormatLexeme {
     TokType token;
     bool comment;
     bool line_comment;
+    bool type_angle = false;
+    bool unary_minus = false;
 };
 
 inline std::vector<FormatLexeme> checked_format_lexemes(const std::string& source) {
@@ -19,7 +21,10 @@ inline std::vector<FormatLexeme> checked_format_lexemes(const std::string& sourc
     auto tokens = Lexer(source).tokenize(&comments);
     // Parse the source itself, not its dependencies. An incomplete or
     // invalid document must not be rewritten.
-    Parser(tokens).parse();
+    ParserSourceHints hints;
+    Parser(tokens, &hints).parse();
+    std::sort(hints.type_angles.begin(), hints.type_angles.end());
+    std::sort(hints.unary_minuses.begin(), hints.unary_minuses.end());
 
     std::vector<FormatLexeme> result;
     result.reserve(tokens.size() - 1 + comments.size());
@@ -29,7 +34,12 @@ inline std::vector<FormatLexeme> checked_format_lexemes(const std::string& sourc
             const auto& c = comments[next_comment++];
             result.push_back({c.span, TokType::EOF_TOKEN, true, c.kind == CommentKind::Line});
         }
-        if (token.type != TokType::EOF_TOKEN) result.push_back({token.span, token.type, false, false});
+        if (token.type != TokType::EOF_TOKEN) {
+            const auto at = token.span.begin;
+            result.push_back({token.span, token.type, false, false,
+                std::binary_search(hints.type_angles.begin(), hints.type_angles.end(), at),
+                std::binary_search(hints.unary_minuses.begin(), hints.unary_minuses.end(), at)});
+        }
     }
     return result;
 }
@@ -40,7 +50,8 @@ inline bool format_binary_operator(TokType t) {
         case TokType::SLASH: case TokType::MOD: case TokType::EQ:
         case TokType::PLUS_EQ: case TokType::MINUS_EQ: case TokType::STAR_EQ:
         case TokType::SLASH_EQ: case TokType::MOD_EQ: case TokType::EQ_EQ:
-        case TokType::BANG_EQ: case TokType::LT_EQ: case TokType::GT_EQ:
+        case TokType::BANG_EQ: case TokType::LT: case TokType::GT:
+        case TokType::LT_EQ: case TokType::GT_EQ:
         case TokType::AMP_AMP: case TokType::PIPE_PIPE: case TokType::ARROW:
             return true;
         default: return false;
@@ -58,8 +69,7 @@ inline bool format_can_end_expression(TokType t) {
     }
 }
 
-inline bool format_needs_space(const FormatLexeme& a, const FormatLexeme& b,
-                               bool previous_unary, bool original_space) {
+inline bool format_needs_space(const FormatLexeme& a, const FormatLexeme& b) {
     if (a.comment || b.comment) return true;
     const auto left = a.token;
     const auto right = b.token;
@@ -69,12 +79,11 @@ inline bool format_needs_space(const FormatLexeme& a, const FormatLexeme& b,
         left == TokType::LBRACKET || left == TokType::RANGE_EXCLUSIVE ||
         right == TokType::RANGE_EXCLUSIVE) return false;
     if (left == TokType::LBRACE && right == TokType::RBRACE) return false;
-    // A bare angle token may be a type delimiter or a comparison.
-    // Preserve this horizontal boundary until the parser exposes its role.
-    if (left == TokType::LT || left == TokType::GT || right == TokType::LT || right == TokType::GT)
-        return original_space;
-    if (left == TokType::BANG || (left == TokType::MINUS && previous_unary)) return false;
-    if (format_binary_operator(left) || format_binary_operator(right)) return true;
+    if ((a.type_angle && left == TokType::LT) ||
+        (b.type_angle && (right == TokType::LT || right == TokType::GT))) return false;
+    if (left == TokType::BANG || a.unary_minus) return false;
+    if ((!a.type_angle && format_binary_operator(left)) ||
+        (!b.type_angle && format_binary_operator(right))) return true;
     if (right == TokType::LPAREN) {
         return left == TokType::KW_IF || left == TokType::KW_WHILE || left == TokType::KW_FOR ||
             left == TokType::KW_MATCH || left == TokType::KW_RETURN ||
@@ -94,8 +103,6 @@ inline std::string format_source(const std::string& source) {
     std::string out;
     out.reserve(source.size());
     std::size_t indentation = 0;
-    bool previous_unary = false;
-    TokType prior_code = TokType::EOF_TOKEN;
     auto text = [](std::string_view s, const FormatLexeme& l) {
         return s.substr(l.span.begin, l.span.end - l.span.begin);
     };
@@ -110,14 +117,12 @@ inline std::string format_source(const std::string& source) {
             if (breaks > 0) {
                 out.append(breaks > 1 ? 2 : 1, '\n');
                 out.append(indentation * 4, ' ');
-            } else if (format_needs_space(prev, item, previous_unary, !gap.empty())) {
+            } else if (format_needs_space(prev, item)) {
                 out += ' ';
             }
         }
         out += text(view, item);
         if (!item.comment) {
-            previous_unary = item.token == TokType::MINUS && !format_can_end_expression(prior_code);
-            prior_code = item.token;
             if (item.token == TokType::LBRACE || item.token == TokType::LBRACKET ||
                 item.token == TokType::LPAREN) ++indentation;
         }
@@ -131,6 +136,7 @@ inline std::string format_source(const std::string& source) {
     for (std::size_t i = 0; i < input.size(); ++i) {
         if (input[i].token != output[i].token || input[i].comment != output[i].comment ||
             input[i].line_comment != output[i].line_comment ||
+            input[i].type_angle != output[i].type_angle || input[i].unary_minus != output[i].unary_minus ||
             text(view, input[i]) != text(out, output[i])) {
             throw std::runtime_error("format changed a token or comment");
         }

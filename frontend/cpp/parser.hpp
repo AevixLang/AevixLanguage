@@ -8,10 +8,15 @@
 
 namespace aevix {
 
+struct ParserSourceHints {
+    std::vector<std::size_t> type_angles;
+    std::vector<std::size_t> unary_minuses;
+};
+
 class Parser {
 public:
-    explicit Parser(std::vector<Token> tokens)
-        : tokens(std::move(tokens)), pos(0) {}
+    explicit Parser(std::vector<Token> tokens, ParserSourceHints* source_hints = nullptr)
+        : tokens(std::move(tokens)), pos(0), source_hints(source_hints) {}
 
     Program parse() {
         Program prog;
@@ -42,6 +47,7 @@ public:
 private:
     std::vector<Token> tokens;
     size_t pos;
+    ParserSourceHints* source_hints;
 
     // ---- Token utilities ----
 
@@ -58,6 +64,11 @@ private:
     Token expect(TokType type, const char* msg) {
         if (check(type)) return advance();
         throw SourceError(msg, peek().line, peek().col);
+    }
+
+    void expect_type_angle(TokType type, const char* message) {
+        const auto token = expect(type, message);
+        if (source_hints) source_hints->type_angles.push_back(token.span.begin);
     }
 
     bool is_type_keyword(TokType t) {
@@ -86,13 +97,13 @@ private:
     // ---- Type parsing ----
 
     std::string parse_sum_type(const std::string& kind) {
-        expect(TokType::LT, "expected '<'");
+        expect_type_angle(TokType::LT, "expected '<'");
         BuiltinSum sum{kind, {parse_type_name(false)}};
         if (kind == "Result") {
             expect(TokType::COMMA, "Result takes two type arguments: Result<T,E>");
             sum.arguments.push_back(parse_type_name(false));
         }
-        expect(TokType::GT, "expected '>' after type arguments");
+        expect_type_angle(TokType::GT, "expected '>' after type arguments");
         return sum.spelling();
     }
 
@@ -119,14 +130,14 @@ private:
     }
 
     std::string parse_record_application(const std::string& name) {
-        expect(TokType::LT, "expected '<'");
+        expect_type_angle(TokType::LT, "expected '<'");
         BuiltinSum application{name, {}};
         do {
             if (application.arguments.size() == 4)
                 throw SourceError("at most four type arguments are supported", peek().line, peek().col);
             application.arguments.push_back(parse_type_name(false));
         } while (match(TokType::COMMA));
-        expect(TokType::GT, "expected '>' after type arguments");
+        expect_type_angle(TokType::GT, "expected '>' after type arguments");
         return application.spelling();
     }
 
@@ -457,7 +468,8 @@ private:
 
     std::vector<std::string> parse_type_parameters(const Token& name) {
         std::vector<std::string> parameters;
-        if (match(TokType::LT)) {
+        if (check(TokType::LT)) {
+            expect_type_angle(TokType::LT, "expected '<'");
             if (is_builtin_sum(name.value))
                 throw SourceError("built-in generic record name is reserved", name.line, name.col);
             do {
@@ -467,7 +479,7 @@ private:
                     throw SourceError("invalid or duplicate type parameter", param.line, param.col);
                 parameters.push_back(param.value);
             } while (match(TokType::COMMA));
-            expect(TokType::GT, "expected '>' after type parameters");
+            expect_type_angle(TokType::GT, "expected '>' after type parameters");
         }
         return parameters;
     }
@@ -721,7 +733,9 @@ private:
 
     ExprPtr parse_factor(bool stop_before_brace) {
         int sl = peek().line, sc = peek().col;
-        if (match(TokType::MINUS)) {
+        if (check(TokType::MINUS)) {
+            const auto token = advance();
+            if (source_hints) source_hints->unary_minuses.push_back(token.span.begin);
             ExprPtr operand = parse_factor(stop_before_brace);
             return std::make_shared<Expr>(Expr{UnaryMinus{operand}, sl, sc});
         }
