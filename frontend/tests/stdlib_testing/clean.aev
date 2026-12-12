@@ -1,0 +1,10 @@
+import "std:testing" as tests;
+enum Problem { NotFound, BadPayload }
+let tally = tests.test_tally();
+let actual = Result<string,Problem>.Err(Problem.NotFound);
+let handled = match (actual) {
+    case Result.Err(problem) => problem == Problem.NotFound,
+    case Result.Ok(payload) => false
+};
+assert(tests.test_check(ref tally, "typed error is NotFound", handled));
+exit(tests.test_finish(ref tally));
