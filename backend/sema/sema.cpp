@@ -474,6 +474,10 @@ private:
             {"net_tcp_send_raw", "int"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
+            {"archive_stage_begin_raw", "int"},
+            {"archive_stage_write_raw", "int"},
+            {"archive_stage_commit_raw", "int"},
+            {"archive_stage_discard_raw", "int"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -1300,6 +1304,22 @@ std::string Checker::check_call(Call* c) {
             for (size_t i = 0; i < count; ++i) {
                 const auto type = infer(c->args[i].get());
                 if (i == string_arg ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name.compare(0, 14, "archive_stage_") == 0) {
+            const bool begin = name == "archive_stage_begin_raw";
+            const bool write = name == "archive_stage_write_raw";
+            const std::size_t count = begin ? 2 : (write ? 6 : 1);
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                const bool bytes = begin || (write && (i == 1 || i == 2));
+                if (bytes ? type != "string" : (type != "int" && type != "i32"))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

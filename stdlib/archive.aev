@@ -1,7 +1,9 @@
 import "std:tar" as tar;
 import "std:collections" as map;
 
-pub enum RestoreCode { InvalidArgument, Archive, Limit, Duplicate, PathConflict }
+pub enum RestoreCode {
+    InvalidArgument, Archive, Limit, Duplicate, PathConflict, AlreadyExists, Io, Unavailable, StageFailed
+}
 pub struct RestoreIssue { code: RestoreCode, position: int }
 pub struct TarPlan { members: int, nodes: int, bytes: i64 }
 
@@ -77,4 +79,50 @@ pub func plan_tar_restore(input: string, maximum_members: int, maximum_nodes: in
         }
     }
     return _issue(RestoreCode.Archive, at);
+}
+
+func _error(code: int): RestoreCode {
+    return match(code) {
+        case -1 => RestoreCode.InvalidArgument,
+        case -2 => RestoreCode.Limit,
+        case -3 => RestoreCode.AlreadyExists,
+        case -5 => RestoreCode.Unavailable,
+        case -6 => RestoreCode.StageFailed,
+        default => RestoreCode.Io
+    };
+}
+
+func _discard(token: int) { archive_stage_discard_raw(token); }
+
+func _restore(input: string, parent: string, target: string, plan: TarPlan): Result<TarPlan, RestoreIssue> {
+    let token = archive_stage_begin_raw(parent, target);
+    if (token <= 0) { return _issue(_error(token), 0); }
+    defer _discard(token);
+    let at = 0;
+    while (true) {
+        match (tar.read_entry(input, at, to_int(plan.bytes))) {
+            case Result.Err(problem): { return _issue(RestoreCode.Archive, problem.position); }
+            case Result.Ok(entry): {
+                if (entry.kind == tar.EntryKind.End) {
+                    let status = archive_stage_commit_raw(token);
+                    if (status != 0) { return _issue(_error(status), at); }
+                    return Result<TarPlan, RestoreIssue>.Ok(plan);
+                }
+                let kind = 0;
+                if (entry.kind == tar.EntryKind.Directory) { kind = 1; }
+                let status = archive_stage_write_raw(token, entry.name, input, entry.data_start, entry.data_bytes, kind);
+                if (status != 0) { return _issue(_error(status), at); }
+                at = entry.next;
+            }
+        }
+    }
+    return _issue(RestoreCode.Archive, at);
+}
+
+pub func restore_tar(input: string, parent: string, new_name: string, maximum_members: int,
+                     maximum_nodes: int, maximum_bytes: i64): Result<TarPlan, RestoreIssue> {
+    match (plan_tar_restore(input, maximum_members, maximum_nodes, maximum_bytes)) {
+        case Result.Ok(plan): { return _restore(input, parent, new_name, plan); }
+        case Result.Err(issue): { return Result<TarPlan, RestoreIssue>.Err(issue); }
+    }
 }

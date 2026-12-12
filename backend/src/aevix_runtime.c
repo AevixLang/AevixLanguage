@@ -254,6 +254,7 @@ static int aevix_stdin_line_used;
 #include "aevix_net_tcp.inc"
 #include "aevix_https.inc"
 #include "aevix_gzip.inc"
+#include "aevix_rooted_output.inc"
 
 static int aevix_terminal_keys_owns_input(void) {
 #if defined(_WIN32)

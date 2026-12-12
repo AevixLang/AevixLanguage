@@ -1242,6 +1242,10 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"net_tcp_send_raw", "int"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
+            {"archive_stage_begin_raw", "int"},
+            {"archive_stage_write_raw", "int"},
+            {"archive_stage_commit_raw", "int"},
+            {"archive_stage_discard_raw", "int"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -2361,6 +2365,32 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 
+        if (call->callee == "archive_stage_begin_raw" || call->callee == "archive_stage_write_raw" ||
+            call->callee == "archive_stage_commit_raw" || call->callee == "archive_stage_discard_raw") {
+            const bool begin = call->callee == "archive_stage_begin_raw";
+            const bool write = call->callee == "archive_stage_write_raw";
+            const std::size_t count = begin ? 2 : (write ? 6 : 1);
+            if (call->args.size() != count) error("restore stage has invalid arity");
+            auto* i32 = builder->getInt32Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (begin || (write && (i == 1 || i == 2))) {
+                    if (!is_string_slice(value->getType())) error("restore stage requires byte strings");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != i32) error("restore stage requires int arguments");
+                    args.push_back(value);
+                }
+            }
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto native = module->getOrInsertFunction("__aevix_" + call->callee,
+                llvm::FunctionType::get(i32, signature, false));
+            return builder->CreateCall(native, args);
+        }
         if (call->callee == "gzip_transform_raw") {
             if (call->args.size() != 3) error("gzip_transform_raw() has invalid arity");
             auto* bytes = coerce_expr_to(call->args[0], "string");
