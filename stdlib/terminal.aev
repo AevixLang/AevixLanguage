@@ -104,3 +104,8 @@ func read_event(input: KeyInput, timeout_ms: int): KeyEvent {
 func close_input(input: KeyInput): bool {
     return terminal_keys_close(input.token);
 }
+
+// A convenience for defer; use close_input directly to observe failure.
+func close_input_on_exit(input: KeyInput) {
+    close_input(input);
+}

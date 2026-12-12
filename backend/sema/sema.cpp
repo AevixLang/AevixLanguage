@@ -351,6 +351,15 @@ private:
         return true;
     }
 
+    bool is_defer_value_type(const std::string& type) const {
+        if (is_numeric(type) || type == "bool") return true;
+        const auto record = structs_.find(type);
+        if (record == structs_.end() || record->second.fields.empty() || record->second.fields.size() > 8)
+            return false;
+        return std::all_of(record->second.fields.begin(), record->second.fields.end(),
+            [](const auto& field) { return is_numeric(field.var_type) || field.var_type == "bool"; });
+    }
+
     // True when the type references arena-allocated memory (slices, arrays,
     // strings, or structs containing such fields). Register-only types
     // (int, float, bool, enum) are safe to return from epochs.
@@ -1767,8 +1776,9 @@ void Checker::check_stmt(Stmt& s) {
             break;
         }
         for (const auto& param : found->second.params) {
-            if (param.is_ref || (!is_numeric(param.var_type) && param.var_type != "bool")) {
-                error("defer parameters must be numeric or bool and passed by value", s.line, s.col);
+            if (param.is_ref || !is_defer_value_type(param.var_type)) {
+                error("defer parameters must be numeric or bool and passed by value, "
+                      "or flat records of up to eight such fields passed by value", s.line, s.col);
                 break;
             }
         }

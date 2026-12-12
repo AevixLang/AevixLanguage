@@ -150,6 +150,7 @@ private:
     struct DeferredCall {
         llvm::FunctionCallee function;
         std::vector<llvm::Value*> args;
+        llvm::DebugLoc location;
     };
     struct CleanupFrame {
         llvm::Value* epoch_token = nullptr;

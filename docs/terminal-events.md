@@ -17,3 +17,7 @@ identifies the same session and cannot close it twice. It is not a second
 reader or an automatically owned resource. Do not mix line-buffered stdin
 and terminal events in the same session. Legacy numerical calls remain
 available with unchanged status codes.
+
+Use `defer terminal.close_input_on_exit(keys);` to restore terminal mode
+when the surrounding scope ends. It captures the current handle by value.
+Use the explicit `close_input` call if the result must be checked.

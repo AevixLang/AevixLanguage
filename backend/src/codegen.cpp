@@ -3481,9 +3481,12 @@ void CodeGenerator::emit_scope_exit(std::size_t kept) {
         if (!frame.actions.empty()) {
             if (restore) builder->CreateCall(epoch_end_func, {restore});
             restore = nullptr;
+            const auto before_cleanup = builder->getCurrentDebugLocation();
             for (auto call = frame.actions.rbegin(); call != frame.actions.rend(); ++call) {
+                if (debug_info_) builder->SetCurrentDebugLocation(call->location);
                 builder->CreateCall(call->function, call->args);
             }
+            if (debug_info_) builder->SetCurrentDebugLocation(before_cleanup);
         }
         if (frame.epoch_token) restore = frame.epoch_token;
     }
@@ -3498,6 +3501,7 @@ void CodeGenerator::finish_cleanup_frame() {
 }
 
 void CodeGenerator::generate_defer(const Call& call) {
+    const auto location = builder->getCurrentDebugLocation();
     // Only the arguments are evaluated now. SSA values dominate each exit
     // emitted inside this lexical frame, including exits from nested blocks.
     if (call.callee == "file_close") {
@@ -3506,7 +3510,7 @@ void CodeGenerator::generate_defer(const Call& call) {
                                                 llvm::FunctionType::get(i32, {i32}, false));
         auto* handle = coerce_expr_to(call.args.at(0), "int");
         if (!handle) error("defer file_close requires a handle");
-        cleanup_frames_.back().actions.push_back({close, {handle}});
+        cleanup_frames_.back().actions.push_back({close, {handle}, location});
         return;
     }
     auto function = functions.find(call.callee);
@@ -3520,14 +3524,24 @@ void CodeGenerator::generate_defer(const Call& call) {
     for (std::size_t i = 0; i < call.args.size(); ++i) {
         const auto& param = params->second[i];
         auto* type = function->second->getArg(i)->getType();
-        if (param.is_ref || !(type->isIntegerTy() || type->isFloatingPointTy())) {
-            error("defer parameters must be numeric or bool and passed by value");
+        bool value_type = type->isIntegerTy() || type->isFloatingPointTy();
+        if (const auto record = struct_types.find(param.var_type);
+                record != struct_types.end() && type == record->second) {
+            const auto* shape = record->second;
+            value_type = shape->getNumElements() != 0 && shape->getNumElements() <= 8 &&
+                std::all_of(shape->element_begin(), shape->element_end(), [](auto* field) {
+                    return field->isIntegerTy() || field->isFloatingPointTy();
+                });
+        }
+        if (param.is_ref || !value_type) {
+            error("defer parameters must be numeric or bool and passed by value, "
+                  "or flat records of up to eight such fields passed by value");
         }
         auto* arg = coerce_expr_to(call.args[i], param.var_type);
         if (!arg || arg->getType() != type) error("invalid defer argument");
         captured.push_back(arg);
     }
-    cleanup_frames_.back().actions.push_back({function->second, std::move(captured)});
+    cleanup_frames_.back().actions.push_back({function->second, std::move(captured), location});
 }
 
 void CodeGenerator::generate_epoch(const Epoch& ep) {
