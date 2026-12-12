@@ -247,3 +247,23 @@ done:
     return result;
 #endif
 }
+
+/* Private wire format for std:process: status, detail, stdout length and
+ * stderr length (four LE i32 words), then the two exact byte strings. */
+void __aevix_process_capture_blob(const uint8_t* executable, int32_t executable_size,
+                                  const struct aevix_process_arg* source_args, int32_t count,
+                                  int32_t timeout_ms, int32_t limit,
+                                  uint8_t** output, int32_t* length) {
+    uint8_t *out, *err;
+    int32_t out_size, err_size, detail;
+    const int32_t status = __aevix_process_capture(executable, executable_size, source_args,
+        count, timeout_ms, limit, &detail, &out, &out_size, &err, &err_size);
+    const uint32_t header[4] = {(uint32_t)status, (uint32_t)detail, (uint32_t)out_size, (uint32_t)err_size};
+    *length = 16 + out_size + err_size;
+    *output = __aevix_alloc(*length);
+    for (unsigned field = 0; field < 4; ++field)
+        for (unsigned byte = 0; byte < 4; ++byte)
+            (*output)[field * 4 + byte] = (uint8_t)(header[field] >> (byte * 8));
+    if (out_size) memcpy(*output + 16, out, (size_t)out_size);
+    if (err_size) memcpy(*output + 16 + out_size, err, (size_t)err_size);
+}

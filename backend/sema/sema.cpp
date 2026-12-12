@@ -463,6 +463,7 @@ private:
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
+            {"process_capture_raw", "string"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -1270,6 +1271,20 @@ std::string Checker::check_call(Call* c) {
                 error(name + "() duration must be i64", c->line, c->col);
             }
             return bi->second;
+        }
+        if (name == "process_capture_raw") {
+            if (c->args.size() != 4) {
+                error("process_capture_raw() expects an executable, string[] arguments, timeout and limit", c->line, c->col);
+                return "string";
+            }
+            if (infer(c->args[0].get()) != "string" || !assignable_expr("string[]", c->args[1].get()))
+                error("process_capture_raw() expects a string executable and string[] arguments", c->line, c->col);
+            for (std::size_t i = 2; i < 4; ++i) {
+                const auto type = infer(c->args[i].get());
+                if (type != "int" && type != "i32")
+                    error("process_capture_raw() timeout and limit must be int", c->line, c->col);
+            }
+            return "string";
         }
         if (name == "terminal_keys_open" || name == "terminal_keys_close" || name == "terminal_keys_read" ||
             name == "terminal_keys_read_status") {
