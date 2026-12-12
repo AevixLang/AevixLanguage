@@ -264,7 +264,12 @@ func executeBuild(opts buildOptions) error {
 			return fmt.Errorf("output path %q would overwrite native link input", out)
 		}
 	}
-	if err := publishExecutable(program, out); err != nil {
+	if opts.profile.debug && runtime.GOOS == "darwin" {
+		err = publishDarwinDebugExecutable(program, out)
+	} else {
+		err = publishExecutable(program, out)
+	}
+	if err != nil {
 		return fmt.Errorf("write executable %q: %w", out, err)
 	}
 	fmt.Fprintln(os.Stdout, out)

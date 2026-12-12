@@ -20,9 +20,14 @@ A manifest build puts its durable executable in `.aevix/release/program`
 pass `-o path/to/program`; an explicit output path is relative to the calling
 directory. An incomplete build does not replace a previously built executable.
 
-`aevix build --mode debug` uses the unoptimized LLVM IR pipeline and writes to
-`.aevix/debug/program`. It does not yet provide source-level debug symbols.
-`--mode release` is the default. Debug mode cannot be combined with SOS, PGO
+`aevix build --mode debug` uses the unoptimized LLVM pipeline and writes to
+`.aevix/debug/program`. On macOS and Linux, it includes source line tables for
+`.aev` files, including imported modules. On macOS, keep the generated
+`program.dSYM` beside the executable; on Linux, line tables are embedded.
+For example, open the executable with LLDB and use
+`breakpoint set --file helper.aev --line 2` to resolve a source breakpoint.
+These debug tables cover locations only, not named locals or their types.
+`--mode release` is the default and does not add Aevix source line tables. Debug mode cannot be combined with SOS, PGO
 or a single-stage build. Use `aevix run -- <args...>` for literal application
 arguments, and see [JSON diagnostics](cli-json-diagnostics.md) for tooling.
 

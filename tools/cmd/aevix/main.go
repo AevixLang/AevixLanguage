@@ -174,6 +174,9 @@ func buildProject(srcFile string, verbose bool, only string, sos, sosReport bool
 		stages := makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe, progress, profile, inputs.linkFiles, nativeFlags, sosReport)
 		_, err = runStages(stages, verbose, only, progress)
 	}
+	if err == nil && profile.debug && runtime.GOOS == "darwin" {
+		err = runToolOutput(progress, "/usr/bin/dsymutil", progOut, "-o", progOut+".dSYM")
+	}
 	if err != nil {
 		if isolated {
 			_ = os.RemoveAll(buildDir)
@@ -325,7 +328,7 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 		}},
 		{"backend", func() error {
 			// Backend: ast.json -> LLVM IR on stdout, captured to a file
-			return runBackend(backendExe, astPath, irPath, absSrc, sosReport, nativeFlags...)
+			return runBackend(backendExe, astPath, irPath, absSrc, sosReport, profile.debug && (runtime.GOOS == "darwin" || runtime.GOOS == "linux"), nativeFlags...)
 		}},
 		{"opt", func() error {
 			args := []string{"-passes=default<O2>", "-S", irPath, "-o", optPath}
@@ -334,6 +337,9 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 		{"llc", func() error {
 			// llc: optimized IR -> object file
 			args := []string{"-filetype=obj"}
+			if profile.debug {
+				args = append(args, "-O0")
+			}
 			if runtime.GOOS == "linux" {
 				args = append(args, "-relocation-model=pic")
 			}
@@ -391,12 +397,15 @@ func runFrontend(src, out string, stdout io.Writer) error {
 
 // runBackend emits LLVM IR for astPath. src, when non-empty, is what codegen
 // prints as the source file in its diagnostics.
-func runBackend(backendExe, astPath, irPath, src string, sosReport bool, nativeFlags ...string) error {
+func runBackend(backendExe, astPath, irPath, src string, sosReport, sourceDebug bool, nativeFlags ...string) error {
 	args := []string{astPath}
 	if src != "" {
 		args = append(args, src)
 	}
 	args = append(args, nativeFlags...)
+	if sourceDebug {
+		args = append(args, "--source-debug")
+	}
 	cmd := exec.Command(backendExe, args...)
 	cmd.Dir = rootDir
 	report := "0"
