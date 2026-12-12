@@ -28,7 +28,7 @@ _aevix_complete() {
             toolchain) options='list which pin install use run' ;;
             update) options='--check' ;;
             completions) options='bash zsh' ;;
-            build) options='-o -v --mode --stage --sos --sos-report --profile-generate --profile' ;;
+            build) options='-o -v --mode --stage --fetch --sos --sos-report --profile-generate --profile' ;;
             check) options='--project --format' ;;
             run) options='-v --sos --' ;;
             fmt) options='--check --stdin --help' ;;
@@ -41,12 +41,12 @@ _aevix_complete() {
         case "$cmd/$action/$section" in
             pkg/cache/list) options='--json' ;;
             pkg/cache/clean) options='--key --all --dry-run' ;;
-            pkg/install/*) options='--locked --offline' ;;
+            pkg/install/*) options='--locked --offline --require-checksums' ;;
             pkg/update/*) options='--name --dry-run' ;;
             cache/list/*) options='--json' ;;
             cache/clean/*) options='--key --all --dry-run' ;;
             toolchain/pin/*) options='--replace' ;;
-            build/*) options='-o -v --mode --stage --sos --sos-report --profile-generate --profile' ;;
+            build/*) options='-o -v --mode --stage --fetch --sos --sos-report --profile-generate --profile' ;;
             check/*) options='--project --format' ;;
             run/*) options='-v --sos --' ;;
             fmt/*) options='--check --stdin --help' ;;
