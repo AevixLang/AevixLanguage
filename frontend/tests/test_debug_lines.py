@@ -13,9 +13,11 @@ def test_source_debug_includes_imported_file_and_is_opt_in(tmp_path):
     env.pop("AEVIX_SOS", None)
     helper = tmp_path / "helper.aev"
     helper.write_text(
+        "struct Point { flag: bool, column: int, height: f64 }\n"
         "pub func next(value: int): int {\n"
         "    let tally = value + 1;\n"
-        "    return tally;\n}\n",
+        "    let location = Point { true, tally, 3.25 };\n"
+        "    return location.column;\n}\n",
         encoding="utf-8",
     )
     entry = tmp_path / "main.aev"
@@ -36,11 +38,14 @@ def test_source_debug_includes_imported_file_and_is_opt_in(tmp_path):
     assert b"!llvm.dbg.cu" not in ordinary
     assert b'DIFile(filename: "helper.aev"' in debug
     assert b'DIFile(filename: "main.aev"' in debug
-    assert b"DILocation(line: 2, column: 5" in debug
+    assert b"DILocation(line: 3, column: 5" in debug
     assert b'DILocalVariable(name: "value", arg: 1' in debug
     assert b'DILocalVariable(name: "tally"' in debug
     assert b"DILexicalBlock(" in debug
     assert b"DW_ATE_signed" in debug
+    assert b'DICompositeType(tag: DW_TAG_structure_type, name: "Point"' in debug
+    assert b'DIDerivedType(tag: DW_TAG_member, name: "column"' in debug
+    assert b'DIDerivedType(tag: DW_TAG_member, name: "height"' in debug
     subprocess.run(
         [OPT, "-passes=verify", "-disable-output", "-"], input=debug, check=True, env=env
     )

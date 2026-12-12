@@ -4646,6 +4646,14 @@ void CodeGenerator::finalize() {
 
 void CodeGenerator::generate_program(const Program& program,
                                      const aevix::NativeSignatures& native) {
+    if (debug_info_) {
+        for (std::size_t i = 0; i < program.body.size(); ++i) {
+            const auto& stmt = program.body[i];
+            if (stmt->kind == Stmt::Kind::StructDecl && stmt->struct_decl)
+                debug_record_sites_.emplace(stmt->struct_decl->name,
+                    std::make_pair(debug_sources_.at(i), std::max(stmt->line, 1)));
+        }
+    }
     // Build layouts in dependency order: unit enums, records with only
     // scalar and unit-enum fields, tagged enums, then other records.
     auto tagged_enum = [](const EnumDecl& decl) {

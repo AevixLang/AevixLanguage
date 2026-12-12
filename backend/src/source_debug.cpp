@@ -57,12 +57,7 @@ void CodeGenerator::debug_statement(const Stmt& statement) {
                                                           std::max(0, statement.col), location_scope));
 }
 
-void CodeGenerator::debug_variable(const std::string& name, const std::string& type_name,
-                                   llvm::Value* storage, unsigned parameter) {
-    auto* slot = llvm::dyn_cast<llvm::AllocaInst>(storage);
-    auto* block = builder->GetInsertBlock();
-    if (!slot || !block || !debug_scope_ || block->getTerminatorOrNull()) return;
-    auto* ty = slot->getAllocatedType();
+llvm::DIType* CodeGenerator::debug_scalar_type(const std::string& type_name, llvm::Type* ty) {
     unsigned encoding;
     if (type_name == "bool" && ty->isIntegerTy(1)) {
         encoding = llvm::dwarf::DW_ATE_boolean;
@@ -76,10 +71,62 @@ void CodeGenerator::debug_variable(const std::string& name, const std::string& t
                 type_name == "u64") && ty->isIntegerTy()) {
         encoding = llvm::dwarf::DW_ATE_unsigned;
     } else {
-        return; // Aggregate and ref descriptions are separate work.
+        return nullptr;
     }
     const auto bits = module->getDataLayout().getTypeAllocSizeInBits(ty).getFixedValue();
-    auto* debug_type = debug_info_->createBasicType(type_name, bits, encoding);
+    return debug_info_->createBasicType(type_name, bits, encoding);
+}
+
+llvm::DIType* CodeGenerator::debug_record_type(const std::string& name, llvm::Type* ty) {
+    if (const auto cached = debug_record_types_.find(name); cached != debug_record_types_.end())
+        return cached->second;
+    const auto found = struct_decls.find(name);
+    const auto site = debug_record_sites_.find(name);
+    auto* shape = llvm::dyn_cast<llvm::StructType>(ty);
+    if (found == struct_decls.end() || site == debug_record_sites_.end() || !shape ||
+        shape->getNumElements() == 0 || shape->getNumElements() > 16 ||
+        shape->getNumElements() != found->second->fields.size()) return nullptr;
+
+    std::vector<llvm::DIType*> member_types;
+    for (unsigned i = 0; i < shape->getNumElements(); ++i) {
+        auto* member = debug_scalar_type(found->second->fields[i].var_type, shape->getElementType(i));
+        if (!member) return nullptr; // Do not conceal unsupported fields.
+        member_types.push_back(member);
+    }
+    const auto& layout = module->getDataLayout();
+    const auto* offsets = layout.getStructLayout(shape);
+    const auto bits = layout.getTypeAllocSizeInBits(ty).getFixedValue();
+    const auto alignment = layout.getABITypeAlign(ty).value() * 8;
+    auto* file = debug_file(site->second.first);
+    const auto line = site->second.second;
+    const auto display_name = name.rfind("$Private$", 0) == 0
+        ? name.substr(name.rfind('$') + 1) : name;
+    auto* forward = debug_info_->createReplaceableCompositeType(llvm::dwarf::DW_TAG_structure_type,
+        display_name, file, file, line, 0, bits, alignment);
+    std::vector<llvm::Metadata*> members;
+    for (unsigned i = 0; i < shape->getNumElements(); ++i) {
+        auto* field = shape->getElementType(i);
+        members.push_back(debug_info_->createMemberType(forward, found->second->fields[i].name,
+            file, line, layout.getTypeAllocSizeInBits(field).getFixedValue(),
+            layout.getABITypeAlign(field).value() * 8, offsets->getElementOffsetInBits(i),
+            llvm::DINode::FlagZero, member_types[i]));
+    }
+    auto* result = debug_info_->createStructType(file, display_name, file, line, bits, alignment,
+        llvm::DINode::FlagZero, nullptr, debug_info_->getOrCreateArray(members));
+    debug_info_->replaceTemporary(llvm::TempMDNode(forward), result);
+    debug_record_types_.emplace(name, result);
+    return result;
+}
+
+void CodeGenerator::debug_variable(const std::string& name, const std::string& type_name,
+                                   llvm::Value* storage, unsigned parameter) {
+    auto* slot = llvm::dyn_cast<llvm::AllocaInst>(storage);
+    auto* block = builder->GetInsertBlock();
+    if (!slot || !block || !debug_scope_ || block->getTerminatorOrNull()) return;
+    auto* ty = slot->getAllocatedType();
+    auto* debug_type = debug_scalar_type(type_name, ty);
+    if (!debug_type) debug_type = debug_record_type(type_name, ty);
+    if (!debug_type) return;
     auto* file = debug_file(debug_source_);
     auto* location = builder->getCurrentDebugLocation().get();
     if (parameter) {
