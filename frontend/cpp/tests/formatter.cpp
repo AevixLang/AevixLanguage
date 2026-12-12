@@ -1,0 +1,35 @@
+#include "../formatter.hpp"
+#include <iostream>
+
+int main() {
+    using namespace aevix;
+    const std::string original =
+        "// формат\r\n"
+        "func   done( x:int ):int{\n"
+        "let   greeting= f\"hello {x} // \\n\";/* shape\n keep me */\n"
+        "if(x< 2){\n\treturn  -1;\n}else{\n"
+        "return  x + 3;\n}\n}\n";
+    const std::string expected =
+        "// формат\n"
+        "func done(x: int): int {\n"
+        "    let greeting = f\"hello {x} // \\n\"; /* shape\n keep me */\n"
+        "    if (x< 2) {\n        return -1;\n    } else {\n"
+        "        return x + 3;\n    }\n}\n";
+    try {
+        const auto formatted = format_source(original);
+        if (formatted != expected || format_source(formatted) != formatted) {
+            std::cerr << "unexpected or non-idempotent output:\n" << formatted;
+            return 1;
+        }
+        if (format_source("\t \n") != "" ||
+            format_source("   // only comment") != "// only comment\n") return 2;
+        try {
+            (void)format_source("let x = ;");
+            return 3;
+        } catch (const SourceError&) {}
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 4;
+    }
+    return 0;
+}

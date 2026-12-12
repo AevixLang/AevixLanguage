@@ -37,3 +37,24 @@ Quote globs to prevent shell expansion; `*` does not cross a slash. No matches
 is an error. Selected tests still run in manifest order. The timeout applies
 to each test executable, not to the compiler, and does not stop the next
 test from running. Omit it or use `0` for no time limit.
+
+## Format source
+
+```sh
+aevix fmt
+aevix fmt src/main.aev
+aevix fmt --check
+```
+
+With no file, formatting walks the current project, excluding hidden paths,
+nested projects, and `deps`, `vendor`, `build`, `dist`, and `generated`
+directories. Symlinks and files marked with a first-line
+`// Code generated … DO NOT EDIT.` comment are not formatted automatically.
+A named regular file can be formatted explicitly even outside a project.
+The formatter prints changed paths (or paths that would change in check
+mode). Check mode makes no writes and exits nonzero if formatting is needed.
+
+This pass normalizes whitespace and indentation without reflowing lines or
+rewriting source tokens. Comments and the exact spelling of strings remain
+unchanged. All selected files are checked before rewriting; syntax errors
+leave them untouched.

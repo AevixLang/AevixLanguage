@@ -1,11 +1,13 @@
 #include "ast.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "formatter.hpp"
 #include "importer.hpp"
 #include "json_out.hpp"
 #include <filesystem>
 #include <iostream>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 // find_stdlib walks up from the compiler's own location looking for a stdlib/
@@ -26,6 +28,22 @@ static std::string find_stdlib(const std::string& argv0) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--format-stdin") {
+        try {
+            const std::string source{std::istreambuf_iterator<char>(std::cin), {}};
+            if (std::cin.bad()) throw std::runtime_error("cannot read source");
+            const auto formatted = aevix::format_source(source);
+            std::cout << formatted;
+            return std::cout ? 0 : 1;
+        } catch (const aevix::SourceError& e) {
+            std::cerr << e.line << ':' << e.col << ": " << e.what() << '\n';
+            return 1;
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << '\n';
+            return 1;
+        }
+    }
+
     std::string out_path = "ast.json";
     std::string src_path;
 
