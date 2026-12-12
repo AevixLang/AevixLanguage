@@ -13,6 +13,22 @@ FUNCTION = re.compile(r"^(?:pub\s+)?func\s+([A-Za-z_]\w*)" + PARAMETERS +
 TYPE = re.compile(r"^(?:pub\s+)?(?:struct|enum)\s+([A-Za-z_]\w*)(" + PARAMETERS + r")")
 
 
+def logical_declarations(source, path):
+    """Fold continued function signatures while leaving type/import declarations intact."""
+    pending = []
+    for line in source.splitlines():
+        if pending or line.startswith(("func ", "pub func ")):
+            piece = line.split("//", 1)[0].strip()
+            pending.append(piece)
+            if "{" in piece:
+                yield " ".join(part for part in pending if part)
+                pending = []
+            continue
+        yield line
+    if pending:
+        raise ValueError(f"{path}: function signature ended before its body: {pending[0]}")
+
+
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True)
 
@@ -45,7 +61,7 @@ def inventory(version, ref, released):
         types = []
         functions = []
         imports = []
-        for line in git("show", f"{commit}:{path}").splitlines():
+        for line in logical_declarations(git("show", f"{commit}:{path}"), path):
             if line.startswith("import "):
                 imports.append(line.strip())
             if line.startswith(("func ", "pub func ")):
