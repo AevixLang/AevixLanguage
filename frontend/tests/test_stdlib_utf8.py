@@ -82,7 +82,7 @@ func verify(buffer: u8[], length: int) {
     source.write_text("\n".join(lines), encoding="utf-8")
     env = dict(os.environ, TMPDIR=str(tmp_path))
     env.pop("AEVIX_SOS", None)
-    cli = ROOT / ("aevix.exe" if os.name == "nt" else "aevix")
+    cli = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / ("aevix.exe" if os.name == "nt" else "aevix")))
     result = subprocess.run(
         [cli, "run", source, *(["--sos"] if sos else [])],
         env=env, cwd=ROOT, capture_output=True, text=True, timeout=120,
@@ -106,7 +106,7 @@ let cut = utf8_validate(first_byte);
 print len(text), len(first_byte), byte_at(first_byte, 0);
 print cut.ok, cut.offset, cut.count;
 ''', encoding="utf-8")
-    cli = ROOT / ("aevix.exe" if os.name == "nt" else "aevix")
+    cli = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / ("aevix.exe" if os.name == "nt" else "aevix")))
     result = subprocess.run(
         [cli, "run", source], env=dict(os.environ, TMPDIR=str(tmp_path)),
         cwd=ROOT, capture_output=True, text=True, timeout=120,
@@ -158,7 +158,7 @@ func verify(scalar: int) {
     source.write_text("\n".join(lines), encoding="utf-8")
     env = dict(os.environ, TMPDIR=str(tmp_path))
     env.pop("AEVIX_SOS", None)
-    cli = ROOT / ("aevix.exe" if os.name == "nt" else "aevix")
+    cli = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / ("aevix.exe" if os.name == "nt" else "aevix")))
     result = subprocess.run(
         [cli, "run", source, *(["--sos"] if sos else [])],
         env=env, cwd=ROOT, capture_output=True, text=True, timeout=120,
