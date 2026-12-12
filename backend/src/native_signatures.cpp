@@ -62,6 +62,7 @@ bool reserved_native_symbol(std::string_view name) {
         "net_tcp_close_raw",
         "net_tcp_receive_raw",
         "net_tcp_send_raw",
+        "https_get_raw",
         "terminal_keys_open", "terminal_keys_close", "terminal_keys_read", "terminal_keys_read_status",
         "fifo_input_open", "fifo_input_wait", "fifo_input_status", "fifo_input_close", "fifo_input_read",
         "file_replace", "file_atomic_open", "file_atomic_commit", "file_contents",

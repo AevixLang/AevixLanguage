@@ -349,7 +349,7 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 			runtimeObj := nativeComponent("runtime.o")
 			args := append([]string{objPath, runtimeObj}, linkFiles...)
 			if runtime.GOOS == "linux" {
-				args = append(args, "-pthread")
+				args = append(args, "-pthread", "-ldl")
 			}
 			args = append(args, "-lm", "-o", progOut)
 			if !profile.generate {

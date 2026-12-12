@@ -471,6 +471,7 @@ private:
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
             {"net_tcp_send_raw", "int"},
+            {"https_get_raw", "string"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -1296,6 +1297,18 @@ std::string Checker::check_call(Call* c) {
             for (size_t i = 0; i < count; ++i) {
                 const auto type = infer(c->args[i].get());
                 if (i == string_arg ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "https_get_raw") {
+            if (c->args.size() != 4) {
+                error(name + "() expects URL and CA strings, timeout and body limit", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i < 2 ? type != "string" : (type != "int" && type != "i32"))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

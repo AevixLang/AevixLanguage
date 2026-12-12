@@ -1239,6 +1239,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
             {"net_tcp_send_raw", "int"},
+            {"https_get_raw", "string"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -2356,6 +2357,28 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 
+        if (call->callee == "https_get_raw") {
+            if (call->args.size() != 4) error("https_get_raw() has invalid arity");
+            auto* url = coerce_expr_to(call->args[0], "string");
+            auto* ca = coerce_expr_to(call->args[1], "string");
+            auto* timeout = generate_expr(call->args[2]);
+            auto* cap = generate_expr(call->args[3]);
+            if (!url || !ca || !timeout || !cap) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(url->getType()) || !is_string_slice(ca->getType()) ||
+                timeout->getType() != i32 || cap->getType() != i32)
+                error("HTTPS arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "https.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "https.result.size");
+            auto native_get = module->getOrInsertFunction("__aevix_https_get_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(native_get, {builder->CreateExtractValue(url, 0),
+                builder->CreateExtractValue(url, 1), builder->CreateExtractValue(ca, 0),
+                builder->CreateExtractValue(ca, 1), timeout, cap, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
         if (call->callee == "process_capture_raw") {
             if (call->args.size() != 4) error("process_capture_raw() has invalid arity");
             auto* filename = coerce_expr_to(call->args[0], "string");
