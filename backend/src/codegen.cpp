@@ -1248,6 +1248,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"tls_send_raw", "int"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
+            {"zip_payload_raw", "string"},
             {"archive_stage_begin_raw", "int"},
             {"archive_stage_write_raw", "int"},
             {"archive_stage_commit_raw", "int"},
@@ -2396,6 +2397,32 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             auto native = module->getOrInsertFunction("__aevix_" + call->callee,
                 llvm::FunctionType::get(i32, signature, false));
             return builder->CreateCall(native, args);
+        }
+        if (call->callee == "zip_payload_raw") {
+            if (call->args.size() != 6) error("zip_payload_raw() has invalid arity");
+            auto* input = coerce_expr_to(call->args[0], "string");
+            if (!input) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(input->getType())) error("ZIP runtime requires a byte string");
+            std::vector<llvm::Value*> args = {builder->CreateExtractValue(input, 0), builder->CreateExtractValue(input, 1)};
+            for (size_t i = 1; i < 6; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (value->getType() != i32) error("ZIP runtime requires 32-bit integers");
+                args.push_back(value);
+            }
+            auto* result_data = create_alloca(ptr, nullptr, "zip.member.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "zip.member.size");
+            args.push_back(result_data);
+            args.push_back(result_size);
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto decode = module->getOrInsertFunction("__aevix_zip_payload_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), signature, false));
+            builder->CreateCall(decode, args);
+            return make_string_slice(builder->CreateLoad(ptr, result_data),
+                                     builder->CreateLoad(i32, result_size));
         }
         if (call->callee == "gzip_transform_raw") {
             if (call->args.size() != 3) error("gzip_transform_raw() has invalid arity");

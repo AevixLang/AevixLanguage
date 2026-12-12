@@ -480,6 +480,7 @@ private:
             {"tls_send_raw", "int"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
+            {"zip_payload_raw", "string"},
             {"archive_stage_begin_raw", "int"},
             {"archive_stage_write_raw", "int"},
             {"archive_stage_commit_raw", "int"},
@@ -1326,6 +1327,18 @@ std::string Checker::check_call(Call* c) {
                 const auto type = infer(c->args[i].get());
                 const bool bytes = begin || (write && (i == 1 || i == 2));
                 if (bytes ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "zip_payload_raw") {
+            if (c->args.size() != 6) {
+                error(name + "() expects archive, offsets, sizes, CRC32 and method", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? type != "string" : (i == 4 ? type != "u32" : (type != "int" && type != "i32")))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

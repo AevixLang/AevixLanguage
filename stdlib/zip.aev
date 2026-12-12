@@ -1,5 +1,5 @@
 // Bounded ZIP central directory inspection; no decompression or extraction.
-pub enum ZipCode { Signature, Bounds, Limit, Unsupported, Path, Mismatch }
+pub enum ZipCode { Signature, Bounds, Limit, Unsupported, Path, Mismatch, Integrity, Unavailable }
 pub struct ZipIssue { code: ZipCode, position: int }
 pub struct Directory { start: int, end: int, entries: int }
 pub struct Entry {
@@ -128,4 +128,23 @@ pub func read_entry(data: string, directory: Directory, offset: int, max_payload
     return Result<Entry, ZipIssue>.Ok(Entry {
         name, is_dir, method, to_int(packed), to_int(raw), to_u32(checksum), start, next
     });
+}
+
+// Decode one bounded Store/Deflate payload and verify its ZIP CRC32.
+pub func read_payload(input: string, entry: Entry, maximum: int): Result<string, ZipIssue> {
+    if (maximum < 0 || maximum > 16777216 || entry.expanded < 0 || entry.expanded > maximum) {
+        return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Limit, entry.data_start });
+    }
+    let raw = zip_payload_raw(input, entry.data_start, entry.compressed, entry.expanded, entry.crc32, entry.method);
+    if (len(raw) < 1) { return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Mismatch, entry.data_start }); }
+    let code = byte_at(raw, 0);
+    if (code == 0) { return Result<string, ZipIssue>.Ok(substr(raw, 1, len(raw) - 1)); }
+    let kind = match(code) {
+        case 1 => ZipCode.Bounds,
+        case 2 => ZipCode.Limit,
+        case 3 => ZipCode.Unavailable,
+        case 5 => ZipCode.Integrity,
+        default => ZipCode.Mismatch
+    };
+    return Result<string, ZipIssue>.Err(ZipIssue { kind, entry.data_start });
 }

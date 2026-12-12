@@ -26,6 +26,7 @@ struct gz_api {
     __typeof__(&inflate) inflate_data;
     __typeof__(&deflateEnd) deflate_end;
     __typeof__(&inflateEnd) inflate_end;
+    __typeof__(&crc32) crc_bytes;
 };
 static struct gz_api gz_api;
 static pthread_once_t gz_once = PTHREAD_ONCE_INIT;
@@ -52,6 +53,7 @@ static void gz_load(void) {
     LOAD(inflate_data, inflate);
     LOAD(deflate_end, deflateEnd);
     LOAD(inflate_end, inflateEnd);
+    LOAD(crc_bytes, crc32);
 #undef LOAD
     gz_ready = 1;
 }
@@ -131,4 +133,70 @@ void __aevix_gzip_transform_raw(const uint8_t *input, int32_t input_len,
     free(data);
     *out_ptr = blob;
     *out_len = len + 1;
+}
+
+/* Access one already bounded ZIP member. No filesystem operations. */
+void __aevix_zip_payload_raw(const uint8_t *input, int32_t n,
+        int32_t start, int32_t packed, int32_t expected, uint32_t checksum, int32_t method,
+        uint8_t **out_ptr, int32_t *out_len) {
+    unsigned code = 3;
+    if (n < 0 || start < 0 || packed < 0 || expected < 0 || start > n ||
+        packed > n - start || (!input && n > 0) || (method != 0 && method != 8)) {
+        code = 1;
+    } else if (expected > 16 * 1024 * 1024 || packed > 64 * 1024 * 1024) {
+        code = 2;
+    }
+#ifdef AEVIX_HAVE_ZLIB_HEADERS
+    else if (pthread_once(&gz_once, gz_load) == 0 && gz_ready) {
+        int32_t len = 0;
+        uint8_t *decoded = NULL;
+        const uint8_t *chunk = input ? input + start : NULL;
+        const uint8_t *body = chunk;
+        code = 4;
+        if (method == 0 && expected == packed) {
+            code = 0;
+        } else if (method == 8) {
+            decoded = malloc((size_t)expected + 1);
+            if (!decoded) {
+                code = 2;
+            } else {
+                z_stream stream;
+                memset(&stream, 0, sizeof stream);
+                int ready = gz_api.inflate_init(&stream, -15, ZLIB_VERSION, sizeof(z_stream));
+                if (ready == Z_OK) {
+                    stream.next_in = (unsigned char *)chunk;
+                    stream.avail_in = (unsigned int)packed;
+                    stream.next_out = decoded;
+                    stream.avail_out = (unsigned int)expected + 1;
+                    int result = gz_api.inflate_data(&stream, Z_FINISH);
+                    if (result == Z_STREAM_END && !stream.avail_in &&
+                        stream.total_out == (uLong)expected) {
+                        body = decoded;
+                        code = 0;
+                    }
+                    gz_api.inflate_end(&stream);
+                }
+            }
+        }
+        if (code == 0) {
+            uLong sum = gz_api.crc_bytes(0L, Z_NULL, 0);
+            if (expected) sum = gz_api.crc_bytes(sum, body, (unsigned int)expected);
+            if (sum != (uLong)checksum) code = 5;
+            else len = expected;
+        }
+        uint8_t *blob = __aevix_alloc(len + 1);
+        blob[0] = (uint8_t)code;
+        if (len) memcpy(blob + 1, body, (size_t)len);
+        free(decoded);
+        *out_ptr = blob;
+        *out_len = len + 1;
+        return;
+    }
+#else
+    (void)checksum;
+#endif
+    uint8_t *blob = __aevix_alloc(1);
+    blob[0] = (uint8_t)code;
+    *out_ptr = blob;
+    *out_len = 1;
 }

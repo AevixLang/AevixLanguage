@@ -1,4 +1,4 @@
-# Bounded ZIP inspection (development)
+# Bounded ZIP inspection and reading (development)
 
 **English** · [Русский](ru/stdlib-zip.ru.md)
 
@@ -14,7 +14,8 @@ must agree with the directory record. Archive bytes are capped at
 64 MiB with at most 4096 entries. Encryption, ZIP64, data descriptors
 and Unix links/devices are outside this first profile.
 
-This is an inspection API: it does not decompress or verify file
-contents against the CRC, enforce duplicate-member policy or extract
-files. Treat entry data and path names as untrusted until the
-application completes those checks. Format reference: [PKWARE APPNOTE](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT).
+Call `read_payload(bytes, entry, maximum)` with a caller-chosen limit
+up to 16 MiB. Store and Deflate return bytes only after the actual length
+and CRC32 agree with the entry. CRC32 detects corruption, not authenticity.
+This does not check duplicates across the archive or write to disk.
+[ZIP format specification](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT).

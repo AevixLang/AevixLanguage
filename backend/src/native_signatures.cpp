@@ -71,6 +71,7 @@ bool reserved_native_symbol(std::string_view name) {
         "tls_send_raw",
         "https_get_raw",
         "gzip_transform_raw",
+        "zip_payload_raw",
         "archive_stage_begin_raw",
         "archive_stage_write_raw",
         "archive_stage_commit_raw",
