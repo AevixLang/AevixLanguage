@@ -273,6 +273,7 @@ int __aevix_net_take_for_tls(int32_t token) {
 #endif
 }
 
+#include "aevix_dns.inc"
 #include "aevix_https.inc"
 #include "aevix_gzip.inc"
 #include "aevix_rooted_output.inc"

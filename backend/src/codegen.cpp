@@ -1251,6 +1251,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"udp_close_raw", "int"},
             {"udp_send_raw", "int"},
             {"udp_receive_raw", "string"},
+            {"dns_resolve_raw", "string"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"zip_payload_raw", "string"},
@@ -2527,6 +2528,24 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             auto* result = builder->CreateCall(callee, args);
             if (!wants_blob) return result;
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
+        }
+        if (call->callee == "dns_resolve_raw") {
+            if (call->args.size() != 3) error("dns_resolve_raw() has invalid arity");
+            auto* host = coerce_expr_to(call->args[0], "string");
+            auto* family = generate_expr(call->args[1]);
+            auto* timeout = generate_expr(call->args[2]);
+            if (!host || !family || !timeout) return nullptr;
+            auto* ptr = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            if (!is_string_slice(host->getType()) || family->getType() != i32 || timeout->getType() != i32)
+                error("DNS arguments do not match the runtime ABI");
+            auto* result_data = create_alloca(ptr, nullptr, "dns.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "dns.result.size");
+            auto resolve = module->getOrInsertFunction("__aevix_dns_resolve_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {ptr, i32, i32, i32, ptr, ptr}, false));
+            builder->CreateCall(resolve, {builder->CreateExtractValue(host, 0),
+                builder->CreateExtractValue(host, 1), family, timeout, result_data, result_size});
+            return make_string_slice(builder->CreateLoad(ptr, result_data), builder->CreateLoad(i32, result_size));
         }
         if (call->callee == "https_get_raw") {
             if (call->args.size() != 4) error("https_get_raw() has invalid arity");

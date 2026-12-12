@@ -483,6 +483,7 @@ private:
             {"udp_close_raw", "int"},
             {"udp_send_raw", "int"},
             {"udp_receive_raw", "string"},
+            {"dns_resolve_raw", "string"},
             {"https_get_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"zip_payload_raw", "string"},
@@ -1391,6 +1392,18 @@ std::string Checker::check_call(Call* c) {
                 const bool bytes = (bind && i == 1) || (send && (i == 2 || i == 5));
                 const bool scope = (bind && i == 2) || (send && i == 3);
                 if (bytes ? type != "string" : (scope ? type != "u32" : (type != "int" && type != "i32")))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "dns_resolve_raw") {
+            if (c->args.size() != 3) {
+                error(name + "() expects name, family and deadline", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? type != "string" : (type != "int" && type != "i32"))
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

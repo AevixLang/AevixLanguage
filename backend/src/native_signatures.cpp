@@ -74,6 +74,7 @@ bool reserved_native_symbol(std::string_view name) {
         "udp_close_raw",
         "udp_send_raw",
         "udp_receive_raw",
+        "dns_resolve_raw",
         "https_get_raw",
         "gzip_transform_raw",
         "zip_payload_raw",
