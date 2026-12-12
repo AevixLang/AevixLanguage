@@ -1,0 +1,64 @@
+import "std:fs" as fs;
+import "std:path" as path;
+
+func metadata(actual: Result<fs.Info, fs.Error>, kind: fs.Kind, size: int) {
+    match (actual) {
+        case Result.Ok(info): {
+            assert(info.kind == kind && info.size_known == (kind == fs.Kind.Regular));
+            assert(info.size_bytes == to_i64(size));
+        }
+        case Result.Err(problem): { exit(11); }
+    }
+}
+
+func bad_meta(actual: Result<fs.Info, fs.Error>, expected: fs.Error) {
+    match (actual) {
+        case Result.Ok(info): { exit(12); }
+        case Result.Err(problem): { assert(problem == expected); }
+    }
+}
+
+func bad_remove(actual: Result<bool, fs.Error>, expected: fs.Error) {
+    match (actual) {
+        case Result.Ok(removed): { exit(13); }
+        case Result.Err(problem): { assert(problem == expected); }
+    }
+}
+
+metadata(fs.inspect("payload"), fs.Kind.Regular, 7);
+metadata(fs.inspect("link"), fs.Kind.Symlink, 0);
+metadata(fs.inspect_target("link"), fs.Kind.Regular, 7);
+metadata(fs.inspect("broken"), fs.Kind.Symlink, 0);
+bad_meta(fs.inspect_target("broken"), fs.Error.Missing);
+bad_meta(fs.inspect_target("loop"), fs.Error.SymlinkLoop);
+bad_meta(fs.inspect("linked_parent/"), fs.Error.InvalidPath);
+bad_remove(fs.remove_empty_directory("linked_parent"), fs.Error.NotDirectory);
+
+match (fs.temporary_directory("parent/")) {
+    case Result.Ok(created): {
+        assert(startswith(created, "parent/aevix-"));
+        match (fs.inspect(created)) {
+            case Result.Ok(info): {
+                assert(info.kind == fs.Kind.Directory && !info.size_known);
+                assert(info.mode % 64 == 0);
+            }
+            case Result.Err(problem): { exit(14); }
+        }
+        let child = path.path_join(created, "data");
+        assert(write(child, "preserve"));
+        bad_remove(fs.remove_empty_directory(created), fs.Error.NotEmpty);
+        assert(read(child) == "preserve");
+        print created;
+    }
+    case Result.Err(problem): { exit(15); }
+}
+match (fs.temporary_directory("parent")) {
+    case Result.Ok(created): {
+        match (fs.remove_empty_directory(created)) {
+            case Result.Ok(removed): { assert(removed); }
+            case Result.Err(problem): { exit(16); }
+        }
+        bad_meta(fs.inspect(created), fs.Error.Missing);
+    }
+    case Result.Err(problem): { exit(17); }
+}

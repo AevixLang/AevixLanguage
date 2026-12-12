@@ -485,6 +485,7 @@ private:
             {"udp_receive_raw", "string"},
             {"dns_resolve_raw", "string"},
             {"https_get_raw", "string"},
+            {"fs_path_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"zip_payload_raw", "string"},
             {"archive_stage_begin_raw", "int"},
@@ -1345,6 +1346,18 @@ std::string Checker::check_call(Call* c) {
             for (std::size_t i = 0; i < c->args.size(); ++i) {
                 const auto type = infer(c->args[i].get());
                 if (i == 0 ? type != "string" : (i == 4 ? type != "u32" : (type != "int" && type != "i32")))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "fs_path_raw") {
+            if (c->args.size() != 2) {
+                error(name + "() expects a selector and 1 byte string argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? (type != "int" && type != "i32") : type != "string")
                     error(name + "() received an argument of the wrong type", c->line, c->col);
             }
             return bi->second;

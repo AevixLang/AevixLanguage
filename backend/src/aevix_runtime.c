@@ -276,6 +276,7 @@ int __aevix_net_take_for_tls(int32_t token) {
 #include "aevix_dns.inc"
 #include "aevix_https.inc"
 #include "aevix_gzip.inc"
+#include "aevix_fs.inc"
 #include "aevix_rooted_output.inc"
 
 static int aevix_terminal_keys_owns_input(void) {
