@@ -3,14 +3,17 @@
 **English** · [Русский](ru/stdlib-net.ru.md)
 
 `std:net` provides synchronous TCP with explicit, bounded waits on
-macOS and Linux. A listener binds only to loopback in this slice.
-A connection accepts a numeric IP literal, not a DNS name; it need not
-be a loopback address. DNS, UDP, TLS and general listening addresses
-are not implemented here.
+macOS and Linux. Use a loopback listener for local applications or
+pass a specific numeric address explicitly. DNS, UDP and server TLS
+are not part of this module.
 
 - Call `listen_loopback(family, port, backlog)`, with port 0 for an
   ephemeral port and backlog from 1 to 64. Use `local_port` to read
   the assigned port, then `accept(listener, timeout_ms)`.
+- `listen_literal(family, address, port, backlog)` binds the requested
+  numeric address. Binding `0.0.0.0` or `::` exposes the listener
+  on all suitable interfaces of that family; choose this explicitly.
+  IPv6 listeners use IPv6 only; there is no implicit dual-stack.
 - `connect_literal(family, host, port, timeout_ms)` requires an IPv4
   or IPv6 literal matching the specified family and a nonzero port.
   Pass IPv6 without URI brackets. Scope IDs are unsupported.

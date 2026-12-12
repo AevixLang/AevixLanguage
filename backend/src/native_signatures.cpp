@@ -56,6 +56,7 @@ bool reserved_native_symbol(std::string_view name) {
         "terminal_stdout_is_tty", "terminal_stdout_size",
         "process_capture_raw",
         "net_tcp_listen_loopback_raw",
+        "net_tcp_listen_literal_raw",
         "net_tcp_local_port_raw",
         "net_tcp_connect_literal_raw",
         "net_tcp_accept_raw",

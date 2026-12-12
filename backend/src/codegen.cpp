@@ -1233,6 +1233,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
             {"net_tcp_listen_loopback_raw", "int"},
+            {"net_tcp_listen_literal_raw", "int"},
             {"net_tcp_local_port_raw", "int"},
             {"net_tcp_connect_literal_raw", "int"},
             {"net_tcp_accept_raw", "int"},
@@ -2312,6 +2313,7 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
         }
 
         if (call->callee == "net_tcp_listen_loopback_raw" ||
+            call->callee == "net_tcp_listen_literal_raw" ||
             call->callee == "net_tcp_local_port_raw" ||
             call->callee == "net_tcp_connect_literal_raw" ||
             call->callee == "net_tcp_accept_raw" ||
@@ -2322,9 +2324,10 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             auto* i32 = builder->getInt32Ty();
             auto* void_type = builder->getVoidTy();
             std::vector<llvm::Value*> args;
-            const bool with_string = call->callee == "net_tcp_connect_literal_raw" || call->callee == "net_tcp_send_raw";
+            const bool with_string = call->callee == "net_tcp_connect_literal_raw" ||
+                call->callee == "net_tcp_listen_literal_raw" || call->callee == "net_tcp_send_raw";
             size_t count = 3;
-            if (call->callee == "net_tcp_connect_literal_raw") count = 4;
+            if (call->callee == "net_tcp_connect_literal_raw" || call->callee == "net_tcp_listen_literal_raw") count = 4;
             if (call->callee == "net_tcp_local_port_raw") count = 1;
             if (call->callee == "net_tcp_close_raw" || call->callee == "net_tcp_accept_raw") count = 2;
             if (call->args.size() != count) error("TCP runtime argument count does not match the ABI");

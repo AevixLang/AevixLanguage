@@ -1,6 +1,6 @@
 /* Generation-tagged TCP descriptors. Single synchronous owner; the same
- * token must not be used by native threads. Binding is loopback-only in
- * this initial interface. Connecting accepts numeric literals, not DNS. */
+ * token must not be shared by threads. Binding and connecting accept
+ * numeric literals, not DNS names. */
 #if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <errno.h>
@@ -147,18 +147,24 @@ int __aevix_net_tcp_close_raw(int token, int kind) {
     return close(fd) < 0 ? NET_IO : 0;
 }
 
-int __aevix_net_tcp_listen_loopback_raw(int family, int port, int backlog) {
+int __aevix_net_tcp_listen_literal_raw(int family, const uint8_t *host, int host_len, int port, int backlog) {
     union aevix_net_address addr;
-    const char *ip = family == 4 ? "127.0.0.1" : "::1";
-    socklen_t len = aevix_net_address_for(&addr, family, ip, (int)strlen(ip), port);
+    socklen_t len = aevix_net_address_for(&addr, family, (const char *)host, host_len, port);
     if (!len || backlog < 1 || backlog > NET_SLOTS) return NET_INVALID;
     int fd = socket(addr.sa.sa_family, SOCK_STREAM, 0);
     if (fd < 0) return NET_IO;
-    if (aevix_net_configure(fd) < 0 || bind(fd, &addr.sa, len) < 0 || listen(fd, backlog) < 0) {
+    const int one = 1;
+    if ((family == 6 && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) < 0) ||
+        aevix_net_configure(fd) < 0 || bind(fd, &addr.sa, len) < 0 || listen(fd, backlog) < 0) {
         close(fd);
         return NET_IO;
     }
     return aevix_net_adopt(fd, NET_LISTENER);
+}
+
+int __aevix_net_tcp_listen_loopback_raw(int family, int port, int backlog) {
+    const char *ip = family == 4 ? "127.0.0.1" : "::1";
+    return __aevix_net_tcp_listen_literal_raw(family, (const uint8_t *)ip, (int)strlen(ip), port, backlog);
 }
 
 int __aevix_net_tcp_local_port_raw(int token) {
@@ -243,6 +249,9 @@ int __aevix_net_tcp_send_raw(int token, const uint8_t *buffer, int len, int time
 }
 
 #else
+int __aevix_net_tcp_listen_literal_raw(int family, const uint8_t *host, int host_len, int port, int backlog) {
+    (void)family; (void)host; (void)host_len; (void)port; (void)backlog; return -5;
+}
 int __aevix_net_tcp_listen_loopback_raw(int family, int port, int backlog) {
     (void)family; (void)port; (void)backlog; return -5;
 }

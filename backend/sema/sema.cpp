@@ -465,6 +465,7 @@ private:
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
             {"net_tcp_listen_loopback_raw", "int"},
+            {"net_tcp_listen_literal_raw", "int"},
             {"net_tcp_local_port_raw", "int"},
             {"net_tcp_connect_literal_raw", "int"},
             {"net_tcp_accept_raw", "int"},
@@ -1285,6 +1286,7 @@ std::string Checker::check_call(Call* c) {
             size_t count = 0;
             size_t string_arg = static_cast<size_t>(-1);
             if (name == "net_tcp_listen_loopback_raw") { count = 3; }
+            else if (name == "net_tcp_listen_literal_raw") { count = 4; string_arg = 1; }
             else if (name == "net_tcp_local_port_raw") { count = 1; }
             else if (name == "net_tcp_connect_literal_raw") { count = 4; string_arg = 1; }
             else if (name == "net_tcp_accept_raw") { count = 2; }

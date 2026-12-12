@@ -1,5 +1,5 @@
-// Bounded synchronous TCP on supported POSIX hosts. Loopback-only listen,
-// numeric-address connect. Tokens belong to their synchronous owner.
+// Bounded synchronous TCP on supported POSIX hosts. Numeric addresses
+// for explicit bind and connect. Tokens belong to their synchronous owner.
 pub enum Family { IPv4, IPv6 }
 pub enum NetError { InvalidArgument, TimedOut, Io, Capacity, Unsupported }
 pub struct Listener { token: int }
@@ -23,6 +23,12 @@ func _error(code: int): NetError {
 
 pub func listen_loopback(family: Family, port: int, backlog: int): Result<Listener, NetError> {
     let token = net_tcp_listen_loopback_raw(_family(family), port, backlog);
+    if (token > 0) { return Result<Listener, NetError>.Ok(Listener { token }); }
+    return Result<Listener, NetError>.Err(_error(token));
+}
+
+pub func listen_literal(family: Family, address: string, port: int, backlog: int): Result<Listener, NetError> {
+    let token = net_tcp_listen_literal_raw(_family(family), address, port, backlog);
     if (token > 0) { return Result<Listener, NetError>.Ok(Listener { token }); }
     return Result<Listener, NetError>.Err(_error(token));
 }
