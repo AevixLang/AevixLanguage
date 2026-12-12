@@ -1,0 +1,122 @@
+// Strict bounded reader for a simple USTAR subset. No file extraction.
+pub enum EntryKind { File, Directory, End }
+pub enum TarCode { Offset, Limit, Truncated, Format, Checksum, Path, Unsupported }
+pub struct TarIssue { code: TarCode, position: int }
+pub struct Entry {
+    kind: EntryKind,
+    name: string,
+    data_start: int,
+    data_bytes: int,
+    next: int
+}
+
+pub func archive_limit(): int { return 67108864; }
+
+func _err(code: TarCode, position: int): Result<Entry, TarIssue> {
+    return Result<Entry, TarIssue>.Err(TarIssue { code, position });
+}
+
+func _octal(input: string, start: int, width: int): int {
+    let end = start + width;
+    let i = start;
+    let any = false;
+    let trailing = false;
+    let value = 0;
+    while (i < end) {
+        let c = byte_at(input, i);
+        if (c >= 48 && c <= 55) {
+            if (trailing || value > (archive_limit() - (c - 48)) / 8) { return -1; }
+            value = value * 8 + c - 48;
+            any = true;
+        } else if (c == 0 || c == 32) {
+            if (c == 0 || any) { trailing = true; }
+        } else { return -1; }
+        i += 1;
+    }
+    if (!any) { return -1; }
+    return value;
+}
+
+func _name_field(input: string, offset: int, width: int): string {
+    let n = 0;
+    while (n < width && byte_at(input, offset + n) != 0) { n += 1; }
+    return substr(input, offset, n);
+}
+
+// This is a lexical archive path check, not filesystem validation.
+func _safe_name(name: string): bool {
+    let n = len(name);
+    if (n == 0 || n > 256 || byte_at(name, 0) == 47 || byte_at(name, n - 1) == 47) { return false; }
+    let i = 0;
+    let start = 0;
+    while (i <= n) {
+        if (i == n || byte_at(name, i) == 47) {
+            let count = i - start;
+            if (count == 0 || (count == 1 && byte_at(name, start) == 46) ||
+                (count == 2 && byte_at(name, start) == 46 && byte_at(name, start + 1) == 46)) {
+                return false;
+            }
+            start = i + 1;
+        } else {
+            let c = byte_at(name, i);
+            if (c < 32 || c == 127 || c == 58 || c == 92) { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+pub func read_entry(input: string, offset: int, entry_limit: int): Result<Entry, TarIssue> {
+    let n = len(input);
+    if (offset < 0 || offset > n || offset % 512 != 0) { return _err(TarCode.Offset, offset); }
+    if (n > archive_limit() || entry_limit < 0 || entry_limit > archive_limit()) {
+        return _err(TarCode.Limit, offset);
+    }
+    if (n - offset < 512) { return _err(TarCode.Truncated, n); }
+    let all_zero = true;
+    let sum = 0;
+    let i = 0;
+    while (i < 512) {
+        let c = byte_at(input, offset + i);
+        if (c != 0) { all_zero = false; }
+        if (i >= 148 && i < 156) { sum += 32; }
+        else { sum += c; }
+        i += 1;
+    }
+    if (all_zero) {
+        if (n - offset < 1024) { return _err(TarCode.Truncated, n); }
+        if (n % 512 != 0) { return _err(TarCode.Format, n); }
+        i = offset + 512;
+        while (i < n) {
+            if (byte_at(input, i) != 0) { return _err(TarCode.Format, i); }
+            i += 1;
+        }
+        return Result<Entry, TarIssue>.Ok(Entry { EntryKind.End, "", offset, 0, n });
+    }
+    let stated = _octal(input, offset + 148, 8);
+    if (stated != sum) { return _err(TarCode.Checksum, offset + 148); }
+    if (substr(input, offset + 257, 5) != "ustar" || byte_at(input, offset + 262) != 0 ||
+        substr(input, offset + 263, 2) != "00") {
+        return _err(TarCode.Format, offset + 257);
+    }
+    let type = byte_at(input, offset + 156);
+    if (type != 0 && type != 48 && type != 53) { return _err(TarCode.Unsupported, offset + 156); }
+    let kind = EntryKind.File;
+    if (type == 53) { kind = EntryKind.Directory; }
+    let name = _name_field(input, offset, 100);
+    let prefix = _name_field(input, offset + 345, 155);
+    if (len(name) == 0) { return _err(TarCode.Path, offset); }
+    if (len(prefix) != 0) { name = prefix + "/" + name; }
+    if (kind == EntryKind.Directory && byte_at(name, len(name) - 1) == 47) {
+        name = substr(name, 0, len(name) - 1);
+    }
+    if (!_safe_name(name)) { return _err(TarCode.Path, offset); }
+    let size = _octal(input, offset + 124, 12);
+    if (size < 0) { return _err(TarCode.Format, offset + 124); }
+    if (size > entry_limit) { return _err(TarCode.Limit, offset + 124); }
+    if (kind == EntryKind.Directory && size != 0) { return _err(TarCode.Format, offset + 124); }
+    let start = offset + 512;
+    let padded = ((size + 511) / 512) * 512;
+    if (padded > n - start) { return _err(TarCode.Truncated, n); }
+    return Result<Entry, TarIssue>.Ok(Entry { kind, name, start, size, start + padded });
+}
