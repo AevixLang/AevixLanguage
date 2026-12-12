@@ -77,6 +77,7 @@ bool reserved_native_symbol(std::string_view name) {
         "dns_resolve_raw",
         "https_get_raw",
         "fs_path_raw",
+        "hash_digest_raw",
         "gzip_transform_raw",
         "zip_payload_raw",
         "archive_stage_begin_raw",

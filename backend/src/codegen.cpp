@@ -1254,6 +1254,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"dns_resolve_raw", "string"},
             {"https_get_raw", "string"},
             {"fs_path_raw", "string"},
+            {"hash_digest_raw", "string"},
             {"gzip_transform_raw", "string"},
             {"zip_payload_raw", "string"},
             {"archive_stage_begin_raw", "int"},
@@ -2453,6 +2454,33 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             std::vector<llvm::Type*> signature;
             for (auto* arg : args) signature.push_back(arg->getType());
             auto native = module->getOrInsertFunction("__aevix_fs_path_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), signature, false));
+            builder->CreateCall(native, args);
+            return make_string_slice(builder->CreateLoad(pty, result_data),
+                                     builder->CreateLoad(i32, result_size));
+        }
+        if (call->callee == "hash_digest_raw") {
+            if (call->args.size() != 3) error("hash_digest_raw() has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* selector = generate_expr(call->args[0]);
+            if (!selector) return nullptr;
+            if (selector->getType() != i32) error("native selector must be int");
+            std::vector<llvm::Value*> args{selector};
+            for (std::size_t i = 1; i < 3; ++i) {
+                auto* bytes = coerce_expr_to(call->args[i], "string");
+                if (!bytes) return nullptr;
+                if (!is_string_slice(bytes->getType())) error("native operation requires a byte string");
+                args.push_back(builder->CreateExtractValue(bytes, 0));
+                args.push_back(builder->CreateExtractValue(bytes, 1));
+            }
+            auto* result_data = create_alloca(pty, nullptr, "hash.result.ptr");
+            auto* result_size = create_alloca(i32, nullptr, "hash.result.size");
+            args.push_back(result_data);
+            args.push_back(result_size);
+            std::vector<llvm::Type*> signature;
+            for (auto* arg : args) signature.push_back(arg->getType());
+            auto native = module->getOrInsertFunction("__aevix_hash_digest_raw",
                 llvm::FunctionType::get(builder->getVoidTy(), signature, false));
             builder->CreateCall(native, args);
             return make_string_slice(builder->CreateLoad(pty, result_data),
