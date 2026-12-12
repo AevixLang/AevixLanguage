@@ -122,3 +122,8 @@ with `aevix pkg add shared --path ../path/to/shared`. The workspace will
 not replace a locked Git or catalog package with an identically named
 member. Local paths are explicit; commit the relevant sources and lockfiles
 together, or pin an immutable published package for a separate checkout.
+
+Editor integrations may use `aevix fmt --stdin` to send the current buffer
+on stdin and receive only the formatted source on stdout. This mode does not
+read or write a source file, and it cannot be combined with a path or
+`--check`. A malformed buffer returns a diagnostic on stderr and no output.

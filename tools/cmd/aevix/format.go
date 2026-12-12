@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const formatUsage = "Usage: aevix fmt [--check] [FILE]"
+const formatUsage = "Usage: aevix fmt [--stdin | [--check] [FILE]]"
 const maxFormatSource = 8 << 20
 const maxFormatProjectChanges = 64 << 20
 
@@ -27,12 +27,31 @@ func executeFormat(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("aevix fmt", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	check := flags.Bool("check", false, "show paths that would change, without writing")
+	stdin := flags.Bool("stdin", false, "format an editor buffer without writing to disk")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, err = fmt.Fprintln(out, formatUsage)
 			return err
 		}
 		return fmt.Errorf("%s\n%w", formatUsage, err)
+	}
+	if *stdin {
+		if *check || flags.NArg() != 0 {
+			return errors.New(formatUsage)
+		}
+		source, err := io.ReadAll(io.LimitReader(os.Stdin, maxFormatSource+1))
+		if err != nil {
+			return err
+		}
+		if len(source) > maxFormatSource {
+			return fmt.Errorf("source exceeds %d MiB", maxFormatSource>>20)
+		}
+		formatted, err := formatSourceBytes(source)
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(formatted)
+		return err
 	}
 	if flags.NArg() > 1 {
 		return errors.New(formatUsage)
@@ -71,16 +90,9 @@ func executeFormat(args []string, out io.Writer) error {
 		if flags.NArg() == 0 && isGeneratedFormatSource(original) {
 			continue
 		}
-		cmd := exec.Command(nativeComponent("aevix-frontend"), "--format-stdin")
-		cmd.Stdin = bytes.NewReader(original)
-		var diagnostic bytes.Buffer
-		cmd.Stderr = &diagnostic
-		formatted, err := cmd.Output()
+		formatted, err := formatSourceBytes(original)
 		if err != nil {
-			if message := strings.TrimSpace(diagnostic.String()); message != "" {
-				return fmt.Errorf("%s:%s", label, message)
-			}
-			return fmt.Errorf("%s: formatter failed: %w", label, err)
+			return fmt.Errorf("%s:%w", label, err)
 		}
 		if bytes.Equal(original, formatted) {
 			continue
@@ -108,6 +120,21 @@ func executeFormat(args []string, out io.Writer) error {
 		return fmt.Errorf("%d Aevix source file(s) need formatting", len(edits))
 	}
 	return nil
+}
+
+func formatSourceBytes(source []byte) ([]byte, error) {
+	cmd := exec.Command(nativeComponent("aevix-frontend"), "--format-stdin")
+	cmd.Stdin = bytes.NewReader(source)
+	var diagnostic bytes.Buffer
+	cmd.Stderr = &diagnostic
+	formatted, err := cmd.Output()
+	if err != nil {
+		if message := strings.TrimSpace(diagnostic.String()); message != "" {
+			return nil, errors.New(message)
+		}
+		return nil, fmt.Errorf("formatter failed: %w", err)
+	}
+	return formatted, nil
 }
 
 func formatLabel(base, file string) string {
