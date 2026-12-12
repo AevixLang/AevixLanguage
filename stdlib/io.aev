@@ -219,3 +219,63 @@ func replace_file_result(path: string, bytes: string): Result<bool,FsError> {
     }
     return Result<bool,FsError>.Ok(true);
 }
+
+// Different kinds of stream use different nominal types. Copies carry
+// the same token; they neither duplicate the descriptor nor own it.
+struct InputFile { token: int }
+struct InputDirectory { token: int }
+struct AtomicOutput { token: int }
+
+func open_file_input(path: string): Result<InputFile,FsError> {
+    let token = open_input_result(path)?;
+    return Result<InputFile,FsError>.Ok(InputFile { token });
+}
+
+func open_directory_input(path: string, max_entries: int): Result<InputDirectory,FsError> {
+    let token = open_directory_result(path, max_entries)?;
+    return Result<InputDirectory,FsError>.Ok(InputDirectory { token });
+}
+
+func read_file_chunk(input: InputFile, max_bytes: int): ReadOutcome {
+    if (max_bytes <= 0) { return ReadOutcome.Failed(FsKind.InvalidArgument); }
+    return read_chunk_result(input.token, max_bytes);
+}
+
+func read_file_line(input: InputFile, max_bytes: int): ReadOutcome {
+    if (max_bytes <= 0) { return ReadOutcome.Failed(FsKind.InvalidArgument); }
+    return read_line_result(input.token, max_bytes);
+}
+
+func read_directory_entry(input: InputDirectory): ReadOutcome {
+    return next_entry_result(input.token);
+}
+
+func close_file_input(input: InputFile): bool { return file_close(input.token); }
+func close_directory_input(input: InputDirectory): bool { return dir_close(input.token); }
+func close_file_input_on_exit(input: InputFile) { close_file_input(input); }
+func close_directory_input_on_exit(input: InputDirectory) { close_directory_input(input); }
+
+func begin_atomic_output(path: string): Result<AtomicOutput,FsError> {
+    let token = file_atomic_open(path);
+    if (token <= 0) {
+        return Result<AtomicOutput,FsError>.Err(FsError { FsOperation.StageOutput, FsKind.Io, path });
+    }
+    return Result<AtomicOutput,FsError>.Ok(AtomicOutput { token });
+}
+
+func write_output_chunk(output: AtomicOutput, bytes: string): Result<bool,FsKind> {
+    if (!file_put(output.token, bytes)) {
+        return Result<bool,FsKind>.Err(_fs_kind(file_status(output.token)));
+    }
+    return Result<bool,FsKind>.Ok(true);
+}
+
+func commit_output(output: AtomicOutput): Result<bool,FsKind> {
+    if (!file_atomic_commit(output.token)) {
+        return Result<bool,FsKind>.Err(FsKind.Io);
+    }
+    return Result<bool,FsKind>.Ok(true);
+}
+
+func discard_output(output: AtomicOutput): bool { return file_close(output.token); }
+func discard_output_on_exit(output: AtomicOutput) { discard_output(output); }
