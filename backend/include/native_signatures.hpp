@@ -18,11 +18,13 @@ struct NativeDriverArgs {
     std::string source;
     std::string signatures;
     bool json_diagnostics = false;
+    bool source_debug = false;
 };
 
 /** Read the explicit optional driver-only signature sidecar argument. */
 NativeDriverArgs parse_native_driver_args(int argc, char** argv,
-                                          bool allow_json_diagnostics = false);
+                                          bool allow_json_diagnostics = false,
+                                          bool allow_source_debug = false);
 NativeSignatures read_native_signatures(const std::string& path);
 bool reserved_native_symbol(std::string_view name);
 

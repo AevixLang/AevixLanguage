@@ -12,16 +12,20 @@
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: aevix-backend <ast.json> [source.aev] [--native-signatures <path>]" << std::endl;
+        std::cerr << "Usage: aevix-backend <ast.json> [source.aev] [--native-signatures <path>] [--source-debug]" << std::endl;
         return 1;
     }
 
     try {
-        const auto args = aevix::parse_native_driver_args(argc, argv);
+        const auto args = aevix::parse_native_driver_args(argc, argv, false, true);
         const auto signatures = aevix::read_native_signatures(args.signatures);
         Program program = parse_json(argv[1]);
         CodeGenerator generator;
         if (!args.source.empty()) generator.set_file(args.source);
+        if (args.source_debug) {
+            if (args.source.empty()) throw std::runtime_error("source debugging requires the entry source path");
+            generator.enable_source_debug(require_ast_sources(argv[1], program.body.size()));
+        }
         generator.generate_program(program, signatures);
         generator.finalize();
         generator.print_sos_report();

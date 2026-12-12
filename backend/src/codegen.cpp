@@ -355,12 +355,8 @@ void CodeGenerator::build_arena_runtime() {
     // @llvm.prefetch(ptr, rw, locality, cache_type) — used inside hot regions
     // to bring array data into L1 before the loop body reads it.
     // rw=0 (read), locality=3 (L1), cache_type=1 (data cache).
-    auto prefetch_ft = llvm::FunctionType::get(
-        llvm::Type::getVoidTy(*context),
-        {ptr_ty, builder->getInt32Ty(), builder->getInt32Ty(), builder->getInt32Ty()},
-        false);
-    prefetch_func = llvm::Function::Create(prefetch_ft, llvm::Function::ExternalLinkage,
-                                           "llvm.prefetch", module.get());
+    prefetch_func = llvm::Intrinsic::getOrInsertDeclaration(
+        module.get(), llvm::Intrinsic::prefetch, {ptr_ty});
 }
 
 /**
@@ -4520,6 +4516,8 @@ void CodeGenerator::generate_stmt(const std::shared_ptr<Stmt>& stmt) {
         current_line = stmt->line;
         current_col = stmt->col;
     }
+    const auto previous_debug_location = builder->getCurrentDebugLocation();
+    if (debug_info_) debug_statement(*stmt);
     switch (stmt->kind) {
         case Stmt::Kind::Let:      generate_let(stmt->let); break;
         case Stmt::Kind::Hot:      generate_hot(stmt->hot); break;
@@ -4540,6 +4538,7 @@ void CodeGenerator::generate_stmt(const std::shared_ptr<Stmt>& stmt) {
         case Stmt::Kind::Break:    generate_break(stmt->break_stmt); break;
         case Stmt::Kind::Continue: generate_continue(stmt->continue_stmt); break;
     }
+    if (debug_info_) builder->SetCurrentDebugLocation(previous_debug_location);
 }
 
 bool CodeGenerator::block_has_terminator(llvm::BasicBlock* bb) {
@@ -4573,7 +4572,13 @@ void CodeGenerator::finalize() {
     if (cur && !cur->getTerminatorOrNull()) {
         builder->CreateRet(builder->getInt32(0));
     }
-    llvm::verifyFunction(*main_func, &llvm::errs());
+    if (debug_info_) {
+        debug_info_->finalize();
+        if (llvm::verifyModule(*module, &llvm::errs()))
+            throw std::runtime_error("invalid LLVM module while emitting source debug information");
+    } else {
+        llvm::verifyFunction(*main_func, &llvm::errs());
+    }
     module->print(llvm::outs(), nullptr);
 }
 
@@ -4634,11 +4639,14 @@ void CodeGenerator::generate_program(const Program& program,
         native_functions_.insert(name);
     }
     builder->SetInsertPoint(main_entry_block);
+    if (debug_info_) debug_function(main_func, current_file, 1);
     // Persist argc/argv for argc()/arg() anywhere in the program.
     builder->CreateStore(main_func->getArg(0), argc_global);
     builder->CreateStore(main_func->getArg(1), argv_global);
     cleanup_frames_.emplace_back();
-    for (const auto& stmt : program.body) {
+    for (std::size_t i = 0; i < program.body.size(); ++i) {
+        const auto& stmt = program.body[i];
+        if (debug_info_) debug_source_ = debug_sources_.at(i);
         if (stmt->kind != Stmt::Kind::FuncDecl && stmt->kind != Stmt::Kind::StructDecl) generate_stmt(stmt);
     }
     finish_cleanup_frame();
@@ -4654,8 +4662,14 @@ void CodeGenerator::generate_program(const Program& program,
     // in named_values, so a body may read and write globals declared anywhere
     // at file scope. Generating them before the top-level statements would
     // leave the globals unregistered and fail on "unknown variable".
-    for (const auto& stmt : program.body) {
-        if (stmt->kind == Stmt::Kind::FuncDecl && stmt->func_decl) generate_func_decl(*stmt->func_decl);
+    for (std::size_t i = 0; i < program.body.size(); ++i) {
+        const auto& stmt = program.body[i];
+        if (stmt->kind != Stmt::Kind::FuncDecl || !stmt->func_decl) continue;
+        if (debug_info_) {
+            debug_source_ = debug_sources_.at(i);
+            debug_function(functions.at(stmt->func_decl->name), debug_source_, std::max(stmt->line, 1));
+        }
+        generate_func_decl(*stmt->func_decl);
     }
     // Both arms of every ordinary function have now been lowered/diagnosed.
     // These are pure scalar bodies without any calls, so emission cannot

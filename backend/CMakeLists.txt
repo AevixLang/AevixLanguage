@@ -73,6 +73,7 @@ add_executable(aevix-backend
     src/json_reader.cpp
     src/native_signatures.cpp
     src/codegen.cpp
+    src/source_debug.cpp
 )
 
 # Static semantic analysis: ast.json -> diagnostics (no side effects).

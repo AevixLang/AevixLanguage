@@ -2,6 +2,7 @@
 #include "json_reader.hpp"
 #include "native_signatures.hpp"
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <map>
@@ -192,6 +193,15 @@ private:
     int current_line = 0;
     int current_col = 0;
     std::string current_file = "input.aev";
+    std::unique_ptr<llvm::DIBuilder> debug_info_;
+    std::vector<std::string> debug_sources_;
+    std::string debug_source_;
+    std::map<std::string, llvm::DIFile*> debug_files_;
+    std::map<std::pair<llvm::DISubprogram*, llvm::DIFile*>, llvm::DILexicalBlockFile*> debug_scopes_;
+    llvm::DIFile* debug_file(const std::string& source);
+    void debug_function(llvm::Function* function, const std::string& source, unsigned line);
+    void debug_statement(const Stmt& statement);
+
 
     void push_scope();
     void pop_scope();
@@ -323,6 +333,7 @@ public:
     // Driver-supplied source name for error(); without it every diagnostic
     // points at the "input.aev" placeholder.
     void set_file(const std::string& f) { current_file = f; }
+    void enable_source_debug(std::vector<std::string> sources);
 
     void generate_program(const Program& program,
                           const aevix::NativeSignatures& native = {});

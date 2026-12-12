@@ -12,7 +12,8 @@ static constexpr size_t max_signature_bytes = 64 * 1024;
 static constexpr size_t max_symbols = 64;
 static constexpr size_t max_params = 16;
 
-NativeDriverArgs parse_native_driver_args(int argc, char** argv, bool allow_json_diagnostics) {
+NativeDriverArgs parse_native_driver_args(int argc, char** argv, bool allow_json_diagnostics,
+                                          bool allow_source_debug) {
     NativeDriverArgs args;
     int offset = 2;
     if (offset < argc && std::string_view(argv[offset]).substr(0, 1) != "-") {
@@ -24,6 +25,8 @@ NativeDriverArgs parse_native_driver_args(int argc, char** argv, bool allow_json
             args.signatures = argv[offset++];
         } else if (option == "--json-diagnostics" && allow_json_diagnostics && !args.json_diagnostics) {
             args.json_diagnostics = true;
+        } else if (option == "--source-debug" && allow_source_debug && !args.source_debug) {
+            args.source_debug = true;
         } else {
             throw std::runtime_error("invalid or duplicate compiler option '" + std::string(option) + "'");
         }
