@@ -1,0 +1,45 @@
+// Reproducible, non-cryptographic Lehmer generator with explicit state.
+pub struct Generator { state: i64 }
+pub enum RandomIssue { Range, InvalidState }
+
+func _modulus(): i64 { return to_i64(2147483647); }
+func _radix(): i64 { return _modulus() - to_i64(1); }
+
+pub func seeded(seed: i64): Generator {
+    let factor = _radix();
+    let value = seed % factor;
+    if (value < to_i64(0)) { value += factor; }
+    return Generator { value + to_i64(1) };
+}
+
+func _valid(state: i64): bool { return state > to_i64(0) && state < _modulus(); }
+
+func _advance(source: ref Generator): i64 {
+    source.state = source.state * to_i64(48271) % _modulus();
+    return source.state;
+}
+
+pub func next_integer(source: ref Generator): Result<int, RandomIssue> {
+    if (!_valid(source.state)) { return Result<int, RandomIssue>.Err(RandomIssue.InvalidState); }
+    let value: i64 = _advance(ref source);
+    return Result<int, RandomIssue>.Ok(to_i32(value));
+}
+
+// Reject surplus states before modulo. A single generator cycle has only
+// (modulus - 1) possible values, so larger intervals are invalid.
+pub func between(source: ref Generator, low: int, high_exclusive: int): Result<int, RandomIssue> {
+    if (low >= high_exclusive) { return Result<int, RandomIssue>.Err(RandomIssue.Range); }
+    if (!_valid(source.state)) { return Result<int, RandomIssue>.Err(RandomIssue.InvalidState); }
+    let width: i64 = to_i64(high_exclusive) - to_i64(low);
+    let extent = _radix();
+    if (width > extent) { return Result<int, RandomIssue>.Err(RandomIssue.Range); }
+    let cutoff = extent - extent % width;
+    while (true) {
+        let candidate: i64 = _advance(ref source) - to_i64(1);
+        if (candidate < cutoff) {
+            let value: i64 = to_i64(low) + candidate % width;
+            return Result<int, RandomIssue>.Ok(to_i32(value));
+        }
+    }
+    return Result<int, RandomIssue>.Err(RandomIssue.InvalidState);
+}
