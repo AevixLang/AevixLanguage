@@ -21,5 +21,18 @@ contract. It does not introduce tasks, async I/O or a background thread.
   must outlive the epoch into older storage.
 - [Native contract test](../frontend/tests/stdlib_stream/reader.aev).
 
-Sockets and buffered writers are planned; this module does not claim
-those capabilities yet.
+## Bounded writes and copy
+
+- `to_stdout()` and `borrow_atomic_file(output.token)` create a sink.
+  Write with `write_chunk(sink, bytes)`, at most 65,536 bytes at a time.
+  The atomic-output owner still decides whether to commit or discard.
+- `copy(ref source, sink, chunk_bytes, maximum)` uses scratch epochs
+  to avoid retaining old chunks. The maximum is in bytes and is checked
+  before writing an over-limit chunk. A successful result is the number
+  written. To detect input bigger than the maximum, it can read one
+  additional byte without writing it. A failure reports the count in
+  completed output chunks; a low-level I/O failure need not undo partially
+  written bytes. Use an atomic output if the destination must stay unchanged.
+- [Write and rollback test](../frontend/tests/stdlib_stream/writer.aev).
+
+Sockets remain planned.

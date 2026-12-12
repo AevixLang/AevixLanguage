@@ -51,3 +51,73 @@ pub func read(reader: ref Reader, limit: int): ReadOutcome {
     reader.cursor += count;
     return ReadOutcome.Data(part);
 }
+
+// A sink borrows an atomic output token or writes to stdout. Only the
+// owner can commit, discard, or close the staged output.
+pub enum SinkKind { Stdout, AtomicFile }
+pub enum WriteError { InvalidArgument, Limit, Io }
+pub struct Writer { kind: SinkKind, token: int }
+
+pub func to_stdout(): Writer { return Writer { SinkKind.Stdout, 0 }; }
+pub func borrow_atomic_file(token: int): Writer { return Writer { SinkKind.AtomicFile, token }; }
+
+pub func write_chunk(target: Writer, bytes: string): Result<bool, WriteError> {
+    if (len(bytes) > max_chunk()) {
+        return Result<bool, WriteError>.Err(WriteError.Limit);
+    }
+    if (target.kind == SinkKind.AtomicFile) {
+        if (target.token <= 0) { return Result<bool, WriteError>.Err(WriteError.InvalidArgument); }
+        match (io.write_output_chunk(io.AtomicOutput { target.token }, bytes)) {
+            case Result.Ok(ok): { return Result<bool, WriteError>.Ok(ok); }
+            case Result.Err(kind): {
+                if (kind == io.FsKind.Limit) { return Result<bool, WriteError>.Err(WriteError.Limit); }
+                return Result<bool, WriteError>.Err(WriteError.Io);
+            }
+        }
+        return Result<bool, WriteError>.Err(WriteError.Io);
+    }
+    if (!stdout_put(bytes)) { return Result<bool, WriteError>.Err(WriteError.Io); }
+    return Result<bool, WriteError>.Ok(true);
+}
+
+pub enum CopyError { InvalidArgument, Limit, Read, Write }
+pub struct CopyIssue { code: CopyError, copied: i64 }
+
+pub func copy(source: ref Reader, target: Writer, chunk_bytes: int, maximum: i64): Result<i64, CopyIssue> {
+    let copied: i64 = 0;
+    if (chunk_bytes < 1 || chunk_bytes > max_chunk() || maximum < 0 ||
+        (target.kind == SinkKind.AtomicFile && target.token <= 0)) {
+        return Result<i64, CopyIssue>.Err(CopyIssue { CopyError.InvalidArgument, copied });
+    }
+    let finished = false;
+    while (!finished) {
+        let remain = maximum - copied;
+        let wanted = chunk_bytes;
+        if (remain < to_i64(wanted)) { wanted = to_int(remain) + 1; }
+        epoch {
+            match (read(ref source, wanted)) {
+                case ReadOutcome.Data(bytes): {
+                    let count = to_i64(len(bytes));
+                    if (count == 0) {
+                        return Result<i64, CopyIssue>.Err(CopyIssue { CopyError.Read, copied });
+                    }
+                    if (count > remain) {
+                        return Result<i64, CopyIssue>.Err(CopyIssue { CopyError.Limit, copied });
+                    }
+                    match (write_chunk(target, bytes)) {
+                        case Result.Ok(ok): {
+                            if (!ok) {
+                                return Result<i64, CopyIssue>.Err(CopyIssue { CopyError.Write, copied });
+                            }
+                            copied += count;
+                        }
+                        case Result.Err(kind): { return Result<i64, CopyIssue>.Err(CopyIssue { CopyError.Write, copied }); }
+                    }
+                }
+                case ReadOutcome.End: { finished = true; }
+                case ReadOutcome.Failed(kind): { return Result<i64, CopyIssue>.Err(CopyIssue { CopyError.Read, copied }); }
+            }
+        }
+    }
+    return Result<i64, CopyIssue>.Ok(copied);
+}
