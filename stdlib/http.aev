@@ -345,35 +345,46 @@ func _send(connection: net.Connection, bytes: string, deadline: i64): Result<boo
     return Result<bool, ExchangeIssue>.Ok(true);
 }
 
+// Format only the bounded HTTP response head, without opening a socket.
+pub func response_head(status: int, content_type: string, body_length: int): Result<string, ExchangeIssue> {
+    if (status < 200 || status > 599 || len(content_type) == 0 || len(content_type) > 160 ||
+        body_length < 0 || body_length > max_body_limit()) {
+        return Result<string, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument));
+    }
+    let i = 0;
+    while (i < len(content_type)) {
+        let c = byte_at(content_type, i);
+        if (c < 32 || c > 126) { return Result<string, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+        i += 1;
+    }
+    let no_content = status == 204 || status == 205 || status == 304;
+    if (no_content && body_length != 0) { return Result<string, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+    let fields = "Connection: close\r\n";
+    if (status != 204 && status != 304) {
+        fields = fields + "Content-Length: " + _decimal(body_length) + "\r\n";
+    }
+    if (!no_content) { fields = fields + "Content-Type: " + content_type + "\r\n"; }
+    let header = "HTTP/1.1 " + _decimal(status) + " \r\n" + fields + "\r\n";
+    return Result<string, ExchangeIssue>.Ok(header);
+}
+
 // Caller computes the representation body even for HEAD, so the declared
 // length is accurate. The response always requests connection close.
 pub func write_response(session: Session, status: int, content_type: string,
                         body: string, head_only: bool, timeout_ms: int): Result<bool, ExchangeIssue> {
     let connection = net.Connection { session.token };
     let deadline = _start(timeout_ms);
-    if (deadline < to_i64(0) || status < 200 || status > 599 ||
-        len(content_type) == 0 || len(content_type) > 160 || len(body) > max_body_limit()) {
-        return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument));
-    }
-    let i = 0;
-    while (i < len(content_type)) {
-        let c = byte_at(content_type, i);
-        if (c < 32 || c > 126) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
-        i += 1;
-    }
-    let no_content = status == 204 || status == 205 || status == 304;
-    if (no_content && len(body) != 0) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
-    let fields = "Connection: close\r\n";
-    if (status != 204 && status != 304) {
-        fields = fields + "Content-Length: " + _decimal(len(body)) + "\r\n";
-    }
-    if (!no_content) { fields = fields + "Content-Type: " + content_type + "\r\n"; }
-    let header = "HTTP/1.1 " + _decimal(status) + " \r\n" + fields + "\r\n";
-    match (_send(connection, header, deadline)) {
-        case Result.Ok(ok): {
-            if (head_only || no_content) { return Result<bool, ExchangeIssue>.Ok(ok); }
-            return _send(connection, body, deadline);
+    if (deadline < to_i64(0)) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+    match (response_head(status, content_type, len(body))) {
+        case Result.Ok(header): {
+            match (_send(connection, header, deadline)) {
+                case Result.Ok(ok): {
+                    if (head_only || len(body) == 0) { return Result<bool, ExchangeIssue>.Ok(ok); }
+                    return _send(connection, body, deadline);
+                }
+                case Result.Err(kind): { return Result<bool, ExchangeIssue>.Err(kind); }
+            }
         }
-        case Result.Err(kind): { return Result<bool, ExchangeIssue>.Err(kind); }
+        case Result.Err(problem): { return Result<bool, ExchangeIssue>.Err(problem); }
     }
 }
