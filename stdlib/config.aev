@@ -1,0 +1,233 @@
+import "std:utf8" as utf8;
+
+pub enum ConfigCode { None, Syntax, Unsupported, Duplicate, InvalidUtf8, Limit, IntegerRange }
+pub struct ConfigIssue { code: ConfigCode, position: int }
+pub enum ValueKind { Text, Integer, Flag }
+pub struct Value { kind: ValueKind, text: string, integer: i64, flag: bool }
+pub struct Entry { section: string, key: string, value: Value }
+pub struct Config { entries: Entry[], count: int, issue: ConfigIssue }
+struct ParsedValue { kind: ValueKind, text: string, integer: i64, flag: bool, end: int }
+
+pub func max_bytes(): int { return 65536; }
+pub func max_entries(): int { return 256; }
+pub func max_sections(): int { return 64; }
+
+func space(s: string, from: int, end: int): int {
+    let i = from;
+    while (i < end && (byte_at(s, i) == 32 || byte_at(s, i) == 9)) { i += 1; }
+    return i;
+}
+
+func key_end(s: string, from: int, end: int): int {
+    let i = from;
+    while (i < end) {
+        let c = byte_at(s, i);
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            (c >= 48 && c <= 57) || c == 95 || c == 45)) { break; }
+        i += 1;
+    }
+    return i;
+}
+
+func key_code(ch: int): ConfigCode {
+    if (ch == 34 || ch == 39 || ch == 46 || ch == 91) { return ConfigCode.Unsupported; }
+    return ConfigCode.Syntax;
+}
+
+func ended(s: string, i: int, end: int): bool {
+    return i == end || byte_at(s, i) == 35;
+}
+
+func err(code: ConfigCode, pos: int): Config {
+    return Config { new Entry[1], 0, ConfigIssue { code, pos } };
+}
+
+func value_err(code: ConfigCode, pos: int): Result<ParsedValue, ConfigIssue> {
+    return Result<ParsedValue, ConfigIssue>.Err(ConfigIssue { code, pos });
+}
+
+func escape_byte(ch: int): int {
+    if (ch == 34 || ch == 92) { return ch; }
+    if (ch == 98) { return 8; }
+    if (ch == 116) { return 9; }
+    if (ch == 110) { return 10; }
+    if (ch == 102) { return 12; }
+    if (ch == 114) { return 13; }
+    return -1;
+}
+
+func read_text(s: string, start: int, end: int): Result<ParsedValue, ConfigIssue> {
+    let quote = byte_at(s, start);
+    if (start + 2 < end && byte_at(s, start + 1) == quote && byte_at(s, start + 2) == quote) {
+        return value_err(ConfigCode.Unsupported, start);
+    }
+    let i = start + 1;
+    let escaped = false;
+    while (i < end) {
+        let ch = byte_at(s, i);
+        if (ch == quote) {
+            let text = substr(s, start + 1, i - start - 1);
+            if (escaped) {
+                let out = new u8[i - start - 1];
+                let j = start + 1;
+                let n = 0;
+                while (j < i) {
+                    let b = byte_at(s, j);
+                    if (b == 92) { j += 1; b = escape_byte(byte_at(s, j)); }
+                    out[n] = to_u8(b);
+                    n += 1;
+                    j += 1;
+                }
+                text = string_from_bytes(out, n);
+            }
+            return Result<ParsedValue, ConfigIssue>.Ok(ParsedValue {
+                ValueKind.Text, text, to_i64(0), false, i + 1
+            });
+        }
+        if (quote == 34 && ch == 92) {
+            if (i + 1 >= end) { return value_err(ConfigCode.Syntax, i); }
+            let esc = byte_at(s, i + 1);
+            if (esc == 117 || esc == 85) { return value_err(ConfigCode.Unsupported, i); }
+            if (escape_byte(esc) < 0) { return value_err(ConfigCode.Syntax, i); }
+            escaped = true;
+            i += 1;
+        }
+        i += 1;
+    }
+    return value_err(ConfigCode.Syntax, end);
+}
+
+func read_integer(s: string, start: int, end: int): Result<ParsedValue, ConfigIssue> {
+    let i = start;
+    let first = byte_at(s, i);
+    let negative = first == 45;
+    if (negative || first == 43) { i += 1; }
+    let body = i;
+    if (i == end || byte_at(s, i) < 48 || byte_at(s, i) > 57) { return value_err(ConfigCode.Unsupported, start); }
+    let zero = byte_at(s, i) == 48;
+    let last_digit = true;
+    let threshold: i64 = -922337203685477580;
+    let value: i64 = 0;
+    let max_digit = 7;
+    if (negative) { max_digit = 8; }
+    while (i < end) {
+        let ch = byte_at(s, i);
+        if (ch == 95) {
+            if (!last_digit || i + 1 == end) { return value_err(ConfigCode.Syntax, i); }
+            last_digit = false;
+        } else {
+            let d = ch - 48;
+            if (d < 0 || d > 9) { return value_err(ConfigCode.Unsupported, i); }
+            if (zero && i != body) { return value_err(ConfigCode.Syntax, i); }
+            if (value < threshold || (value == threshold && d > max_digit)) {
+                return value_err(ConfigCode.IntegerRange, i);
+            }
+            value = value * to_i64(10) - to_i64(d);
+            last_digit = true;
+        }
+        i += 1;
+    }
+    if (!negative) { value = -value; }
+    return Result<ParsedValue, ConfigIssue>.Ok(ParsedValue { ValueKind.Integer, "", value, false, end });
+}
+
+func read_value(s: string, start: int, end: int): Result<ParsedValue, ConfigIssue> {
+    if (ended(s, start, end)) { return value_err(ConfigCode.Syntax, start); }
+    let ch = byte_at(s, start);
+    if (ch == 34 || ch == 39) { return read_text(s, start, end); }
+    let i = start;
+    while (i < end && byte_at(s, i) != 32 && byte_at(s, i) != 9 && byte_at(s, i) != 35) { i += 1; }
+    let token = substr(s, start, i - start);
+    if (token == "true" || token == "false") {
+        return Result<ParsedValue, ConfigIssue>.Ok(ParsedValue { ValueKind.Flag, "", to_i64(0), token == "true", i });
+    }
+    if ((ch >= 48 && ch <= 57) || ch == 43 || ch == 45) { return read_integer(s, start, i); }
+    return value_err(ConfigCode.Unsupported, start);
+}
+
+pub func parse(s: string): Config {
+    let size = len(s);
+    if (size > max_bytes()) { return err(ConfigCode.Limit, max_bytes()); }
+    let valid = utf8.utf8_validate(s);
+    if (!valid.ok) { return err(ConfigCode.InvalidUtf8, valid.offset); }
+    let sections = new string[max_sections()];
+    let entries = new Entry[max_entries()];
+    let section_count = 0;
+    let count = 0;
+    let section = "";
+    let line = 0;
+    while (line < size) {
+        let raw_end = line;
+        while (raw_end < size && byte_at(s, raw_end) != 10) { raw_end += 1; }
+        let end = raw_end;
+        if (raw_end < size && raw_end > line && byte_at(s, raw_end - 1) == 13) { end -= 1; }
+        let j = line;
+        while (j < end) {
+            let c = byte_at(s, j);
+            if ((c < 32 && c != 9) || c == 127) { return err(ConfigCode.Syntax, j); }
+            j += 1;
+        }
+        let start = space(s, line, end);
+        if (!ended(s, start, end)) {
+            if (byte_at(s, start) == 91) {
+                let name = space(s, start + 1, end);
+                let last = key_end(s, name, end);
+                let close = space(s, last, end);
+                if (name == last || close == end || byte_at(s, close) != 93) {
+                    return err(key_code(byte_at(s, close)), close);
+                }
+                let after = space(s, close + 1, end);
+                if (!ended(s, after, end)) { return err(ConfigCode.Syntax, after); }
+                section = substr(s, name, last - name);
+                j = 0;
+                while (j < section_count) {
+                    if (sections[j] == section) { return err(ConfigCode.Duplicate, name); }
+                    j += 1;
+                }
+                j = 0;
+                while (j < count) {
+                    if (entries[j].section == "" && entries[j].key == section) { return err(ConfigCode.Duplicate, name); }
+                    j += 1;
+                }
+                if (section_count == max_sections()) { return err(ConfigCode.Limit, name); }
+                sections[section_count] = section;
+                section_count += 1;
+            } else {
+                let last = key_end(s, start, end);
+                let equals = space(s, last, end);
+                if (start == last || equals == end || byte_at(s, equals) != 61) {
+                    return err(key_code(byte_at(s, equals)), equals);
+                }
+                let key = substr(s, start, last - start);
+                j = 0;
+                while (j < count) {
+                    if (entries[j].section == section && entries[j].key == key) { return err(ConfigCode.Duplicate, start); }
+                    j += 1;
+                }
+                if (count == max_entries()) { return err(ConfigCode.Limit, start); }
+                match (read_value(s, space(s, equals + 1, end), end)) {
+                    case Result.Ok(found): {
+                        let after = space(s, found.end, end);
+                        if (!ended(s, after, end)) { return err(ConfigCode.Syntax, after); }
+                        entries[count] = Entry { section, key, Value { found.kind, found.text, found.integer, found.flag } };
+                        count += 1;
+                    }
+                    case Result.Err(issue): { return err(issue.code, issue.position); }
+                }
+            }
+        }
+        line = raw_end + 1;
+    }
+    return Config { entries, count, ConfigIssue { ConfigCode.None, -1 } };
+}
+
+pub func get(config: Config, section: string, key: string): Option<Value> {
+    if (config.issue.code != ConfigCode.None) { return Option<Value>.None; }
+    let i = 0;
+    while (i < config.count && i < len(config.entries)) {
+        let entry = config.entries[i];
+        if (entry.section == section && entry.key == key) { return Option<Value>.Some(entry.value); }
+        i += 1;
+    }
+    return Option<Value>.None;
+}
