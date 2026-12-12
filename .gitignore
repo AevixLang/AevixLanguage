@@ -46,6 +46,7 @@ ast.json
 !/examples/table-format/
 !/examples/aevix-join/
 !/examples/aevix-catalog/
+!/examples/aevix-dungeon/
 !/examples/quick_start.aev
 !/examples/range_match.aev
 
