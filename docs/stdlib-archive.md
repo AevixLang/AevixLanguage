@@ -27,3 +27,13 @@ modes, timestamps and links are not restored. Ordinary failures remove
 the owned staging tree. This release does not promise cleanup after
 process termination or crash durability of the directory rename. The
 destination parent must not be writable by unrelated processes.
+
+## ZIP planning and restoration
+
+`plan_zip_restore(bytes, member_cap, node_cap, byte_cap)` uses the
+same `RestorePlan` limits as TAR, but counts expanded bytes. It checks
+metadata without reading compressed payloads. `restore_zip` additionally
+verifies the expanded size and CRC32 of every item (including directories)
+before publishing a new directory. Temporary decoded buffers live only for
+one member at a time. ZIP Store and Deflate are supported, with up to 16 MiB
+per member. All destination and cleanup rules above apply.

@@ -1,19 +1,68 @@
 import "std:tar" as tar;
+import "std:zip" as zip;
 import "std:collections" as map;
 
 pub enum RestoreCode {
     InvalidArgument, Archive, Limit, Duplicate, PathConflict, AlreadyExists, Io, Unavailable, StageFailed
 }
 pub struct RestoreIssue { code: RestoreCode, position: int }
-pub struct TarPlan { members: int, nodes: int, bytes: i64 }
+pub struct RestorePlan { members: int, nodes: int, bytes: i64 }
 
-func _issue(code: RestoreCode, position: int): Result<TarPlan, RestoreIssue> {
-    return Result<TarPlan, RestoreIssue>.Err(RestoreIssue { code, position });
+func _issue(code: RestoreCode, position: int): Result<RestorePlan, RestoreIssue> {
+    return Result<RestorePlan, RestoreIssue>.Err(RestoreIssue { code, position });
+}
+
+
+enum NameCheck { Ok, Limit, Duplicate, Conflict }
+
+func _name_error(code: NameCheck, at: int): Result<RestorePlan, RestoreIssue> {
+    if (code == NameCheck.Duplicate) { return _issue(RestoreCode.Duplicate, at); }
+    if (code == NameCheck.Conflict) { return _issue(RestoreCode.PathConflict, at); }
+    return _issue(RestoreCode.Limit, at);
+}
+
+func _register_name(names: ref map.StringMap<int>, name: string, directory: bool,
+                    maximum: int, nodes: ref int): NameCheck {
+    let width = len(name);
+    let at = 0;
+    let component = 0;
+    let depth = 1;
+    while (at < width) {
+        if (byte_at(name, at) == 47) {
+            depth += 1;
+            if (depth > 32 || at - component > 255) { return NameCheck.Limit; }
+            component = at + 1;
+            let prefix = substr(name, 0, at);
+            match (map.string_map_get<int>(names, prefix)) {
+                case Option.Some(kind): { if (kind == 2) { return NameCheck.Conflict; } }
+                case Option.None: {
+                    if (nodes == maximum || !map.string_map_set<int>(ref names, prefix, 0)) { return NameCheck.Limit; }
+                    nodes += 1;
+                }
+            }
+        }
+        at += 1;
+    }
+    if (width - component > 255) { return NameCheck.Limit; }
+    let kind = 2;
+    if (directory) { kind = 1; }
+    match (map.string_map_get<int>(names, name)) {
+        case Option.Some(previous): {
+            if (previous != 0) { return NameCheck.Duplicate; }
+            if (kind == 2) { return NameCheck.Conflict; }
+        }
+        case Option.None: {
+            if (nodes == maximum) { return NameCheck.Limit; }
+            nodes += 1;
+        }
+    }
+    if (!map.string_map_set<int>(ref names, name, kind)) { return NameCheck.Limit; }
+    return NameCheck.Ok;
 }
 
 // Stats-only preflight. Does not create directories or write files.
 pub func plan_tar_restore(input: string, maximum_members: int, maximum_nodes: int,
-                          maximum_bytes: i64): Result<TarPlan, RestoreIssue> {
+                          maximum_bytes: i64): Result<RestorePlan, RestoreIssue> {
     if (maximum_members < 1 || maximum_members > 4096 || maximum_nodes < 1 ||
         maximum_nodes > 4096 || maximum_bytes < to_i64(0) ||
         maximum_bytes > to_i64(tar.archive_limit())) {
@@ -32,48 +81,16 @@ pub func plan_tar_restore(input: string, maximum_members: int, maximum_nodes: in
             }
             case Result.Ok(entry): {
                 if (entry.kind == tar.EntryKind.End) {
-                    return Result<TarPlan, RestoreIssue>.Ok(TarPlan { count, nodes, used });
+                    return Result<RestorePlan, RestoreIssue>.Ok(RestorePlan { count, nodes, used });
                 }
                 if (count == maximum_members || to_i64(entry.data_bytes) > maximum_bytes - used) {
                     return _issue(RestoreCode.Limit, at);
                 }
                 count += 1;
                 used += to_i64(entry.data_bytes);
-                let name = entry.name;
-                let width = len(name);
-                let part = 0;
-                let depth = 1;
-                while (part < width) {
-                    if (byte_at(name, part) == 47) {
-                        depth += 1;
-                        if (depth > 32) { return _issue(RestoreCode.Limit, at); }
-                        let prefix = substr(name, 0, part);
-                        match (map.string_map_get<int>(names, prefix)) {
-                            case Option.Some(kind): {
-                                if (kind == 2) { return _issue(RestoreCode.PathConflict, at); }
-                            }
-                            case Option.None: {
-                                if (nodes == maximum_nodes) { return _issue(RestoreCode.Limit, at); }
-                                if (!map.string_map_set<int>(ref names, prefix, 0)) { return _issue(RestoreCode.Limit, at); }
-                                nodes += 1;
-                            }
-                        }
-                    }
-                    part += 1;
-                }
-                let kind = 2;
-                if (entry.kind == tar.EntryKind.Directory) { kind = 1; }
-                match (map.string_map_get<int>(names, name)) {
-                    case Option.Some(previous): {
-                        if (previous != 0) { return _issue(RestoreCode.Duplicate, at); }
-                        if (kind == 2) { return _issue(RestoreCode.PathConflict, at); }
-                    }
-                    case Option.None: {
-                        if (nodes == maximum_nodes) { return _issue(RestoreCode.Limit, at); }
-                        nodes += 1;
-                    }
-                }
-                if (!map.string_map_set<int>(ref names, name, kind)) { return _issue(RestoreCode.Limit, at); }
+                let named = _register_name(ref names, entry.name, entry.kind == tar.EntryKind.Directory,
+                                           maximum_nodes, ref nodes);
+                if (named != NameCheck.Ok) { return _name_error(named, at); }
                 at = entry.next;
             }
         }
@@ -94,7 +111,7 @@ func _error(code: int): RestoreCode {
 
 func _discard(token: int) { archive_stage_discard_raw(token); }
 
-func _restore(input: string, parent: string, target: string, plan: TarPlan): Result<TarPlan, RestoreIssue> {
+func _restore(input: string, parent: string, target: string, plan: RestorePlan): Result<RestorePlan, RestoreIssue> {
     let token = archive_stage_begin_raw(parent, target);
     if (token <= 0) { return _issue(_error(token), 0); }
     defer _discard(token);
@@ -106,7 +123,7 @@ func _restore(input: string, parent: string, target: string, plan: TarPlan): Res
                 if (entry.kind == tar.EntryKind.End) {
                     let status = archive_stage_commit_raw(token);
                     if (status != 0) { return _issue(_error(status), at); }
-                    return Result<TarPlan, RestoreIssue>.Ok(plan);
+                    return Result<RestorePlan, RestoreIssue>.Ok(plan);
                 }
                 let kind = 0;
                 if (entry.kind == tar.EntryKind.Directory) { kind = 1; }
@@ -120,9 +137,108 @@ func _restore(input: string, parent: string, target: string, plan: TarPlan): Res
 }
 
 pub func restore_tar(input: string, parent: string, new_name: string, maximum_members: int,
-                     maximum_nodes: int, maximum_bytes: i64): Result<TarPlan, RestoreIssue> {
+                     maximum_nodes: int, maximum_bytes: i64): Result<RestorePlan, RestoreIssue> {
     match (plan_tar_restore(input, maximum_members, maximum_nodes, maximum_bytes)) {
         case Result.Ok(plan): { return _restore(input, parent, new_name, plan); }
-        case Result.Err(issue): { return Result<TarPlan, RestoreIssue>.Err(issue); }
+        case Result.Err(issue): { return Result<RestorePlan, RestoreIssue>.Err(issue); }
+    }
+}
+
+// For ZIP the plan counts expanded bytes, not compressed input bytes.
+pub func plan_zip_restore(input: string, maximum_members: int, maximum_nodes: int,
+                          maximum_bytes: i64): Result<RestorePlan, RestoreIssue> {
+    if (maximum_members < 1 || maximum_members > 4096 || maximum_nodes < 1 ||
+        maximum_nodes > 4096 || maximum_bytes < to_i64(0) ||
+        maximum_bytes > to_i64(zip.archive_limit())) {
+        return _issue(RestoreCode.InvalidArgument, 0);
+    }
+    match (zip.open_directory(input)) {
+        case Result.Err(problem): {
+            if (problem.code == zip.ZipCode.Limit) { return _issue(RestoreCode.Limit, problem.position); }
+            return _issue(RestoreCode.Archive, problem.position);
+        }
+        case Result.Ok(directory): {
+            if (directory.entries > maximum_members) { return _issue(RestoreCode.Limit, directory.start); }
+            let at = directory.start;
+            let nodes = 0;
+            let used: i64 = 0;
+            let count = 0;
+            let member_limit = 16777216;
+            if (maximum_bytes < to_i64(member_limit)) { member_limit = to_int(maximum_bytes); }
+            let names = map.new_string_map<int>();
+            while (count < directory.entries) {
+                match (zip.read_entry(input, directory, at, member_limit)) {
+                    case Result.Err(problem): {
+                        if (problem.code == zip.ZipCode.Limit) { return _issue(RestoreCode.Limit, problem.position); }
+                        return _issue(RestoreCode.Archive, problem.position);
+                    }
+                    case Result.Ok(entry): {
+                        if (to_i64(entry.expanded) > maximum_bytes - used) { return _issue(RestoreCode.Limit, at); }
+                        let named = _register_name(ref names, entry.name, entry.directory, maximum_nodes, ref nodes);
+                        if (named != NameCheck.Ok) { return _name_error(named, at); }
+                        used += to_i64(entry.expanded);
+                        count += 1;
+                        at = entry.next;
+                    }
+                }
+            }
+            if (at != directory.end) { return _issue(RestoreCode.Archive, at); }
+            return Result<RestorePlan, RestoreIssue>.Ok(RestorePlan { count, nodes, used });
+        }
+    }
+}
+
+func _restore_zip(input: string, parent: string, target: string, plan: RestorePlan): Result<RestorePlan, RestoreIssue> {
+    let token = archive_stage_begin_raw(parent, target);
+    if (token <= 0) { return _issue(_error(token), 0); }
+    defer _discard(token);
+    match (zip.open_directory(input)) {
+        case Result.Err(problem): { return _issue(RestoreCode.Archive, problem.position); }
+        case Result.Ok(directory): {
+            let at = directory.start;
+            let count = 0;
+            while (count < directory.entries) {
+                match (zip.read_entry(input, directory, at, 16777216)) {
+                    case Result.Err(problem): { return _issue(RestoreCode.Archive, problem.position); }
+                    case Result.Ok(entry): {
+                        let failed = false;
+                        let failure = RestoreCode.Archive;
+                        let position = at;
+                        // Release member-local decoded bytes after the rooted write.
+                        epoch {
+                            match (zip.read_payload(input, entry, 16777216)) {
+                                case Result.Ok(bytes): {
+                                    let kind = 0;
+                                    if (entry.directory) { kind = 1; }
+                                    let status = archive_stage_write_raw(token, entry.name, bytes, 0, len(bytes), kind);
+                                    if (status != 0) { failed = true; failure = _error(status); }
+                                }
+                                case Result.Err(problem): {
+                                    failed = true;
+                                    position = problem.position;
+                                    if (problem.code == zip.ZipCode.Unavailable) { failure = RestoreCode.Unavailable; }
+                                    if (problem.code == zip.ZipCode.Limit) { failure = RestoreCode.Limit; }
+                                }
+                            }
+                        }
+                        if (failed) { return _issue(failure, position); }
+                        at = entry.next;
+                        count += 1;
+                    }
+                }
+            }
+            if (at != directory.end) { return _issue(RestoreCode.Archive, at); }
+            let status = archive_stage_commit_raw(token);
+            if (status != 0) { return _issue(_error(status), at); }
+            return Result<RestorePlan, RestoreIssue>.Ok(plan);
+        }
+    }
+}
+
+pub func restore_zip(input: string, parent: string, new_name: string, maximum_members: int,
+                     maximum_nodes: int, maximum_bytes: i64): Result<RestorePlan, RestoreIssue> {
+    match (plan_zip_restore(input, maximum_members, maximum_nodes, maximum_bytes)) {
+        case Result.Ok(plan): { return _restore_zip(input, parent, new_name, plan); }
+        case Result.Err(issue): { return Result<RestorePlan, RestoreIssue>.Err(issue); }
     }
 }
