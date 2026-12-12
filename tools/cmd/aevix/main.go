@@ -571,6 +571,11 @@ func main() {
 	}
 
 	switch cmd {
+	case "workspace":
+		if err := executeWorkspace(cmdArgs, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "fmt":
 		if err := executeFormat(cmdArgs, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -762,6 +767,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: aevix <command> [arguments]")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Commands:")
+	fmt.Fprintln(os.Stderr, "  workspace list|build|test|sync  Work with explicitly listed projects")
 	fmt.Fprintln(os.Stderr, "  fmt [--check] [FILE]    Format Aevix source files")
 	fmt.Fprintln(os.Stderr, "  --version | doctor      Show version or check the compiler installation")
 	fmt.Fprintln(os.Stderr, "  new <name>               Create a project with source and tests")

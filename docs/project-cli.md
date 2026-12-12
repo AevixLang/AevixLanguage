@@ -91,3 +91,34 @@ with pass/fail totals and results in manifest order. A failed result includes
 the build or run stage and a diagnostic. Compiler logs, uncaptured program
 output, and the human-readable summary go to stderr. The CLI exit status
 still indicates failure.
+
+## Work in a repository with more than one project
+
+Add an `aevix.workspace.toml` at the repository root:
+
+```toml
+[workspace]
+members = ["packages/shared", "apps/demo"]
+```
+
+Each member has its own `aevix.toml` and keeps its own lockfile and output.
+Commands may run from the root or a member:
+
+```sh
+aevix workspace list
+aevix workspace build
+aevix workspace test --member apps/demo
+aevix workspace sync --locked --offline
+```
+
+List, build and test use the explicit member order. Use `--member` for one
+project. Build/test do not install dependencies. Sync uses the ordinary
+package manager, requires `--locked`, and does not change lockfiles.
+A workspace run uses one toolchain; a member pinned to a different version
+is reported before any member is built, tested, or installed.
+
+To use a sibling package in development, add it from the dependent member
+with `aevix pkg add shared --path ../path/to/shared`. The workspace will
+not replace a locked Git or catalog package with an identically named
+member. Local paths are explicit; commit the relevant sources and lockfiles
+together, or pin an immutable published package for a separate checkout.
