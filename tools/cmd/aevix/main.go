@@ -4,6 +4,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -591,11 +592,18 @@ func main() {
 			os.Exit(1)
 		}
 	case "test":
-		if len(cmdArgs) != 0 {
-			fmt.Fprintln(os.Stderr, "Usage: aevix test")
+		options, err := parseProjectTestFlags(cmdArgs)
+		const usage = "Usage: aevix test [--filter GLOB] [--timeout DURATION]"
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Println(usage)
+			return
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, usage)
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := executeProjectTests(); err != nil {
+		if err := executeProjectTests(options); err != nil {
 			fmt.Fprintln(os.Stderr, "❌ Project test failed:", err)
 			os.Exit(1)
 		}
@@ -745,7 +753,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  check [file.aev] [--project] [--format json]   Check a file or manifest entry")
 	fmt.Fprintln(os.Stderr, "  build [file.aev] [-o path] [--mode debug|release] [-v] [--stage <name>] [--sos | --sos-report] [--profile-generate | --profile <file>]")
 	fmt.Fprintln(os.Stderr, "  run [file.aev] [-v] [-- args...]    Build and run a source file or manifest entry")
-	fmt.Fprintln(os.Stderr, "  test                    Build and run tests listed in aevix.toml")
+	fmt.Fprintln(os.Stderr, "  test [--filter GLOB] [--timeout DURATION]  Build and run project tests")
 	fmt.Fprintln(os.Stderr, "  selftest [pytest args]  Run the compiler internal test suite")
 	fmt.Fprintln(os.Stderr, "  bench                   Time parse/backend/llc/link and save a baseline to notes/benchmarks.md")
 	fmt.Fprintln(os.Stderr, "  clean                   Remove generated build artifacts")

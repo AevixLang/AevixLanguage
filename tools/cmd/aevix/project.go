@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -336,7 +335,7 @@ func executeRun(opts runOptions) error {
 	return runToolIn(workDir, program, opts.args...)
 }
 
-func executeProjectTests() error {
+func executeProjectTests(options projectTestOptions) error {
 	project, err := loadProject(workDir)
 	if err != nil {
 		return err
@@ -344,7 +343,8 @@ func executeProjectTests() error {
 	if len(project.tests) == 0 {
 		return fmt.Errorf("list at least one project test in [test] files")
 	}
-	sources := make([]string, 0, len(project.tests))
+	type testSource struct{ label, source string }
+	selected := make([]testSource, 0, len(project.tests))
 	seen := make(map[string]bool)
 	for _, path := range project.tests {
 		source, err := project.resolveSource(path)
@@ -355,7 +355,12 @@ func executeProjectTests() error {
 			return fmt.Errorf("duplicate test %q", path)
 		}
 		seen[source] = true
-		sources = append(sources, source)
+		if options.matches(path) {
+			selected = append(selected, testSource{label: path, source: source})
+		}
+	}
+	if len(selected) == 0 {
+		return fmt.Errorf("no project tests match %q", options.filter)
 	}
 	linkFiles, err := project.resolveLinkFiles()
 	if err != nil {
@@ -363,13 +368,11 @@ func executeProjectTests() error {
 	}
 	workDir = project.root
 	failures := 0
-	for i, source := range sources {
-		label := project.tests[i]
-		program, err := buildProject(source, false, "", false, false, profileOptions{}, os.Stderr, true, nativeBuildInputs{linkFiles, project.signatures})
+	for _, test := range selected {
+		label := test.label
+		program, err := buildProject(test.source, false, "", false, false, profileOptions{}, os.Stderr, true, nativeBuildInputs{linkFiles, project.signatures})
 		if err == nil {
-			cmd := exec.Command(program)
-			cmd.Dir, cmd.Stdout, cmd.Stderr = project.root, os.Stdout, os.Stderr
-			err = cmd.Run()
+			err = runProjectTestProgram(program, project.root, options.timeout)
 			_ = os.RemoveAll(filepath.Dir(program))
 		}
 		if err != nil {
@@ -380,9 +383,9 @@ func executeProjectTests() error {
 		}
 	}
 	if failures > 0 {
-		return fmt.Errorf("%d of %d tests failed", failures, len(sources))
+		return fmt.Errorf("%d of %d tests failed", failures, len(selected))
 	}
-	fmt.Fprintf(os.Stderr, "%d project tests passed\n", len(sources))
+	fmt.Fprintf(os.Stderr, "%d project tests passed\n", len(selected))
 	return nil
 }
 

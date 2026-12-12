@@ -25,3 +25,15 @@ directory. An incomplete build does not replace a previously built executable.
 `--mode release` is the default. Debug mode cannot be combined with SOS, PGO
 or a single-stage build. Use `aevix run -- <args...>` for literal application
 arguments, and see [JSON diagnostics](cli-json-diagnostics.md) for tooling.
+
+## Select project tests and limit their runtime
+
+```sh
+aevix test --filter 'tests/io_*.aev' --timeout 5s
+```
+
+The filter matches the normalized test path relative to the project root.
+Quote globs to prevent shell expansion; `*` does not cross a slash. No matches
+is an error. Selected tests still run in manifest order. The timeout applies
+to each test executable, not to the compiler, and does not stop the next
+test from running. Omit it or use `0` for no time limit.
