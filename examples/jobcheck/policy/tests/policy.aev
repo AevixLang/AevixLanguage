@@ -1,0 +1,5 @@
+import "../main.aev" as policy;
+let outcome = policy.check("/usr/bin/printf", ["%s", "hello"], 1000);
+assert(outcome.state == policy.JobState.Complete && outcome.output == "hello");
+let missing = policy.check("/dev/null/not-a-program", [], 1000);
+assert(missing.state == policy.JobState.LaunchFailed);
