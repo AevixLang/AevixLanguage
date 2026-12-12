@@ -1,18 +1,20 @@
 """Compare checked std:math against Python's exact integer arithmetic."""
 
 import itertools
+import os
 from pathlib import Path
 import random
 import subprocess
 
 import pytest
 
-CLI = Path(__file__).resolve().parents[2] / "aevix"
+ROOT = Path(__file__).resolve().parents[2]
+CLI = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / "aevix"))
 MIN, MAX = -(1 << 63), (1 << 63) - 1
 
 
-@pytest.mark.parametrize("mode", ["debug", "release"])
-def test_checked_arithmetic_matches_oracle(tmp_path, mode):
+@pytest.mark.parametrize("mode,flags", [("debug", ()), ("release", ()), ("release", ("--sos",))])
+def test_checked_arithmetic_matches_oracle(tmp_path, mode, flags):
     rng = random.Random(110)
     samples = [MIN, MIN + 1, -(1 << 32), -((1 << 31) - 1), -2, -1, 0, 1, 2, (1 << 31) - 1, 1 << 32, MAX - 1, MAX]
     pairs = list(itertools.product(samples, repeat=2))
@@ -37,9 +39,11 @@ def test_checked_arithmetic_matches_oracle(tmp_path, mode):
         encoding="utf-8",
     )
     out = tmp_path / "calculation"
+    env = dict(os.environ, AEVIX_STDLIB=str(ROOT / "stdlib"), AEVIX_OBJECT_CACHE="0")
+    env.pop("AEVIX_SOS", None)
     built = subprocess.run(
-        [CLI, "build", "--mode", mode, "-o", out],
-        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        [CLI, "build", "--mode", mode, *flags, "-o", out],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
     )
     assert built.returncode == 0, built.stderr
     result = subprocess.run([out], capture_output=True, text=True, timeout=10)

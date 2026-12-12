@@ -1,0 +1,386 @@
+import "std:collections" as zip_maps;
+import "std:utf8" as zip_utf8;
+// Bounded ZIP central directory inspection; no decompression or extraction.
+pub enum ZipCode { Signature, Bounds, Limit, Unsupported, Path, Mismatch, Integrity, Unavailable }
+pub struct ZipIssue { code: ZipCode, position: int }
+pub struct Directory { start: int, end: int, entries: int }
+pub struct Entry {
+    name: string,
+    directory: bool,
+    method: int,
+    compressed: int,
+    expanded: int,
+    crc32: u32,
+    data_start: int,
+    next: int
+}
+
+pub func archive_limit(): int { return 67108864; }
+pub func entry_limit(): int { return 4096; }
+
+func _u16(data: string, at: int): int {
+    return byte_at(data, at) + byte_at(data, at + 1) * 256;
+}
+func _u32(data: string, at: int): i64 {
+    return to_i64(_u16(data, at)) + to_i64(_u16(data, at + 2)) * to_i64(65536);
+}
+func _err(code: ZipCode, position: int): Result<Entry, ZipIssue> {
+    return Result<Entry, ZipIssue>.Err(ZipIssue { code, position });
+}
+
+pub func open_directory(data: string): Result<Directory, ZipIssue> {
+    let n = len(data);
+    if (n > archive_limit()) {
+        return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Limit, n });
+    }
+    let lower = n - 65557;
+    if (lower < 0) { lower = 0; }
+    let i = n - 22;
+    while (i >= lower) {
+        if (_u32(data, i) == to_i64(101010256) && _u16(data, i + 20) == n - i - 22) {
+            let count = _u16(data, i + 10);
+            if (_u16(data, i + 4) != 0 || _u16(data, i + 6) != 0 ||
+                _u16(data, i + 8) != count || count == 65535) {
+                return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Unsupported, i });
+            }
+            if (count > entry_limit()) {
+                return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Limit, i + 10 });
+            }
+            let size = _u32(data, i + 12);
+            let start = _u32(data, i + 16);
+            if (size + start != to_i64(i) || size < to_i64(count) * to_i64(46) ||
+                (count == 0 && size != to_i64(0))) {
+                return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Bounds, i + 12 });
+            }
+            return Result<Directory, ZipIssue>.Ok(Directory { to_int(start), i, count });
+        }
+        i -= 1;
+    }
+    return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Signature, n });
+}
+
+func _safe_name(name: string): bool {
+    let n = len(name);
+    if (n == 0 || byte_at(name, 0) == 47 || byte_at(name, n - 1) == 47) { return false; }
+    let i = 0;
+    let at = 0;
+    while (i <= n) {
+        if (i == n || byte_at(name, i) == 47) {
+            let size = i - at;
+            if (size == 0 || (size == 1 && byte_at(name, at) == 46) ||
+                (size == 2 && byte_at(name, at) == 46 && byte_at(name, at + 1) == 46)) { return false; }
+            at = i + 1;
+        } else {
+            let ch = byte_at(name, i);
+            if (ch < 32 || ch == 127 || ch == 58 || ch == 92) { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+pub func read_entry(data: string, directory: Directory, offset: int, max_payload: int): Result<Entry, ZipIssue> {
+    let n = len(data);
+    if (n > archive_limit() || max_payload < 0 || max_payload > archive_limit()) { return _err(ZipCode.Limit, offset); }
+    if (directory.start < 0 || directory.end < directory.start || directory.end > n ||
+        offset < directory.start || offset > directory.end || directory.end - offset < 46) {
+        return _err(ZipCode.Bounds, offset);
+    }
+    if (_u32(data, offset) != to_i64(33639248)) { return _err(ZipCode.Signature, offset); }
+    let flags = _u16(data, offset + 8);
+    let method = _u16(data, offset + 10);
+    if ((flags != 0 && flags != 2048) || (method != 0 && method != 8) || _u16(data, offset + 34) != 0) {
+        return _err(ZipCode.Unsupported, offset + 8);
+    }
+    let checksum = _u32(data, offset + 16);
+    let packed = _u32(data, offset + 20);
+    let raw = _u32(data, offset + 24);
+    if (packed > to_i64(archive_limit()) || raw > to_i64(max_payload)) { return _err(ZipCode.Limit, offset + 20); }
+    if (method == 0 && raw != packed) { return _err(ZipCode.Mismatch, offset + 20); }
+    let name_bytes = _u16(data, offset + 28);
+    let extra = _u16(data, offset + 30);
+    let comment = _u16(data, offset + 32);
+    let next = offset + 46 + name_bytes + extra + comment;
+    if (name_bytes < 1 || name_bytes > 1024 || next > directory.end) { return _err(ZipCode.Bounds, offset + 28); }
+    let file_name = substr(data, offset + 46, name_bytes);
+    let is_dir = byte_at(file_name, name_bytes - 1) == 47;
+    let name = file_name;
+    if (is_dir) { name = substr(name, 0, name_bytes - 1); }
+    if (!_safe_name(name)) { return _err(ZipCode.Path, offset + 46); }
+    if (byte_at(data, offset + 5) == 3) {
+        let unix_type = _u16(data, offset + 40) / 4096;
+        if (unix_type != 0 && unix_type != 4 && unix_type != 8) {
+            return _err(ZipCode.Unsupported, offset + 40);
+        }
+        if ((unix_type == 4 && !is_dir) || (unix_type == 8 && is_dir)) { return _err(ZipCode.Mismatch, offset + 40); }
+    }
+    if (is_dir && raw != to_i64(0)) { return _err(ZipCode.Mismatch, offset + 24); }
+    let local = _u32(data, offset + 42);
+    if (local + to_i64(30) > to_i64(directory.start)) { return _err(ZipCode.Bounds, offset + 42); }
+    let header = to_int(local);
+    if (_u32(data, header) != to_i64(67324752)) { return _err(ZipCode.Signature, header); }
+    if (_u16(data, header + 6) != flags || _u16(data, header + 8) != method ||
+        _u32(data, header + 14) != checksum || _u32(data, header + 18) != packed ||
+        _u32(data, header + 22) != raw || _u16(data, header + 26) != name_bytes) {
+        return _err(ZipCode.Mismatch, header);
+    }
+    let start = header + 30 + name_bytes + _u16(data, header + 28);
+    if (start > directory.start || to_int(packed) > directory.start - start) { return _err(ZipCode.Bounds, header); }
+    if (substr(data, header + 30, name_bytes) != file_name) { return _err(ZipCode.Mismatch, header + 30); }
+    return Result<Entry, ZipIssue>.Ok(Entry {
+        name, is_dir, method, to_int(packed), to_int(raw), to_u32(checksum), start, next
+    });
+}
+
+// Decode one bounded Store/Deflate payload and verify its ZIP CRC32.
+pub func read_payload(input: string, entry: Entry, maximum: int): Result<string, ZipIssue> {
+    if (maximum < 0 || maximum > 16777216 || entry.expanded < 0 || entry.expanded > maximum) {
+        return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Limit, entry.data_start });
+    }
+    let raw = zip_payload_raw(input, entry.data_start, entry.compressed, entry.expanded, entry.crc32, entry.method);
+    if (len(raw) < 1) { return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Mismatch, entry.data_start }); }
+    let code = byte_at(raw, 0);
+    if (code == 0) { return Result<string, ZipIssue>.Ok(substr(raw, 1, len(raw) - 1)); }
+    let kind = match(code) {
+        case 1 => ZipCode.Bounds,
+        case 2 => ZipCode.Limit,
+        case 3 => ZipCode.Unavailable,
+        case 5 => ZipCode.Integrity,
+        default => ZipCode.Mismatch
+    };
+    return Result<string, ZipIssue>.Err(ZipIssue { kind, entry.data_start });
+}
+
+// Store-only single-disk ZIP output. Inputs are in caller-specified order.
+pub struct Member { name: string, bytes: string, directory: bool }
+
+pub func write_payload_limit(): int { return 16777216; }
+
+// Aevix does not yet expose integer bitwise operations. Generate a nibble
+// XOR lookup table once per archive, then compute the reflected IEEE CRC32.
+func _zip_xor_nibbles(): int[] {
+    let table = new int[256];
+    let a = 0;
+    while (a < 16) {
+        let b = 0;
+        while (b < 16) {
+            let left = a;
+            let right = b;
+            let bit = 1;
+            let value = 0;
+            while (bit < 16) {
+                if (left % 2 != right % 2) { value += bit; }
+                left /= 2;
+                right /= 2;
+                bit *= 2;
+            }
+            table[a * 16 + b] = value;
+            b += 1;
+        }
+        a += 1;
+    }
+    return table;
+}
+
+func _zip_xor32(left: i64, right: i64, xor: int[]): i64 {
+    let a = left;
+    let b = right;
+    let factor = to_i64(1);
+    let value = to_i64(0);
+    let i = 0;
+    while (i < 8) {
+        let a_digit: i64 = a % to_i64(16);
+        let b_digit: i64 = b % to_i64(16);
+        let digit = xor[to_i32(a_digit) * 16 + to_i32(b_digit)];
+        value += to_i64(digit) * factor;
+        a /= to_i64(16);
+        b /= to_i64(16);
+        factor *= to_i64(16);
+        i += 1;
+    }
+    return value;
+}
+
+func _zip_crc_table(nibbles: int[]): i64[] {
+    let table = new i64[256];
+    let polynomial: i64 = 3988292384;
+    let i = 0;
+    while (i < 256) {
+        let value = to_i64(i);
+        let bit = 0;
+        while (bit < 8) {
+            let odd = value % to_i64(2) != to_i64(0);
+            value /= to_i64(2);
+            if (odd) { value = _zip_xor32(value, polynomial, nibbles); }
+            bit += 1;
+        }
+        table[i] = value;
+        i += 1;
+    }
+    return table;
+}
+
+func _zip_crc(bytes: string, nibbles: int[], table: i64[]): i64 {
+    let all_ones: i64 = 4294967295;
+    let crc = all_ones;
+    let i = 0;
+    while (i < len(bytes)) {
+        let rem: i64 = crc % to_i64(256);
+        let low = to_i32(rem);
+        let b = byte_at(bytes, i);
+        let index = nibbles[(low / 16) * 16 + b / 16] * 16 + nibbles[(low % 16) * 16 + b % 16];
+        crc = _zip_xor32(crc / to_i64(256), table[index], nibbles);
+        i += 1;
+    }
+    return all_ones - crc;
+}
+
+// Track file, explicit directory, and implicit ancestor distinctly; rejecting
+// duplicates or a file used as a parent makes extraction order unambiguous.
+func _zip_member_path(names: ref zip_maps.StringMap<int>, name: string, directory: bool, member: int): Result<bool, ZipIssue> {
+    let i = 0;
+    let depth = 1;
+    while (i < len(name)) {
+        if (byte_at(name, i) == 47) {
+            depth += 1;
+            if (depth > 32) { return Result<bool, ZipIssue>.Err(ZipIssue { ZipCode.Limit, member }); }
+            let prefix = substr(name, 0, i);
+            match (zip_maps.string_map_get<int>(names, prefix)) {
+                case Option.Some(existing): {
+                    if (existing == 2) { return Result<bool, ZipIssue>.Err(ZipIssue { ZipCode.Path, member }); }
+                }
+                case Option.None: {
+                    if (!zip_maps.string_map_set<int>(ref names, prefix, 0)) {
+                        return Result<bool, ZipIssue>.Err(ZipIssue { ZipCode.Limit, member });
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    match (zip_maps.string_map_get<int>(names, name)) {
+        case Option.Some(existing): {
+            if (existing != 0 || !directory) {
+                return Result<bool, ZipIssue>.Err(ZipIssue { ZipCode.Path, member });
+            }
+        }
+        case Option.None: {}
+    }
+    let kind = 2;
+    if (directory) { kind = 1; }
+    if (!zip_maps.string_map_set<int>(ref names, name, kind)) {
+        return Result<bool, ZipIssue>.Err(ZipIssue { ZipCode.Limit, member });
+    }
+    return Result<bool, ZipIssue>.Ok(true);
+}
+
+func _zip_put(out: u8[], at: int, width: int, value: i64) {
+    let left = value;
+    let i = 0;
+    while (i < width) {
+        let value_byte: i64 = left % to_i64(256);
+        out[at + i] = to_u8(value_byte);
+        left /= to_i64(256);
+        i += 1;
+    }
+}
+
+func _zip_copy(out: u8[], at: int, input: string) {
+    let i = 0;
+    while (i < len(input)) {
+        out[at + i] = to_u8(byte_at(input, i));
+        i += 1;
+    }
+}
+
+// Common local and central header fields, relative to version-needed.
+func _zip_metadata(out: u8[], at: int, crc: i64, size: int, name_size: int) {
+    _zip_put(out, at, 2, to_i64(20));
+    _zip_put(out, at + 2, 2, to_i64(2048)); // UTF-8 (bit 11), no descriptors.
+    // Store method and DOS time remain zero in freshly zeroed storage.
+    _zip_put(out, at + 8, 2, to_i64(33)); // DOS date: 1980-01-01.
+    _zip_put(out, at + 10, 4, crc);
+    _zip_put(out, at + 14, 4, to_i64(size));
+    _zip_put(out, at + 18, 4, to_i64(size));
+    _zip_put(out, at + 22, 2, to_i64(name_size));
+}
+
+// Validate all arguments and measure sizes before allocating the output.
+// For writes, ZipIssue.position is the input member index (0 for global limits).
+pub func write_archive(items: Member[], output_limit: int): Result<string, ZipIssue> {
+    if (output_limit < 22 || output_limit > archive_limit() || len(items) > entry_limit()) {
+        return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Limit, 0 });
+    }
+    let names = zip_maps.new_string_map<int>();
+    let total = 22;
+    let local_size = 0;
+    let i = 0;
+    while (i < len(items)) {
+        let item = items[i];
+        let wire_name_size = len(item.name);
+        let max_name = 1024;
+        if (item.directory) { max_name -= 1; }
+        if (wire_name_size > max_name || len(item.bytes) > write_payload_limit()) {
+            return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Limit, i });
+        }
+        if (item.directory) { wire_name_size += 1; }
+        let encoding = zip_utf8.utf8_validate(item.name);
+        if (!_safe_name(item.name) || !encoding.ok ||
+            (item.directory && len(item.bytes) != 0)) {
+            return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Path, i });
+        }
+        let local = 30 + wire_name_size + len(item.bytes);
+        let central = 46 + wire_name_size;
+        if (local + central > output_limit - total) {
+            return Result<string, ZipIssue>.Err(ZipIssue { ZipCode.Limit, i });
+        }
+        let valid = _zip_member_path(ref names, item.name, item.directory, i)?;
+        local_size += local;
+        total += local + central;
+        i += 1;
+    }
+
+    let out = new u8[total];
+    let nibbles = _zip_xor_nibbles();
+    let table = _zip_crc_table(nibbles);
+    let local_at = 0;
+    let central_at = local_size;
+    i = 0;
+    while (i < len(items)) {
+        let item = items[i];
+        let size = len(item.bytes);
+        let name_size = len(item.name);
+        let mode = to_i64(33152); // Unix regular file 0600.
+        let dos_attributes = to_i64(0);
+        if (item.directory) {
+            name_size += 1;
+            mode = to_i64(16832); // Unix directory 0700.
+            dos_attributes = to_i64(16);
+        }
+        let crc = _zip_crc(item.bytes, nibbles, table);
+        _zip_put(out, local_at, 4, to_i64(67324752));
+        _zip_metadata(out, local_at + 4, crc, size, name_size);
+        _zip_copy(out, local_at + 30, item.name);
+        if (item.directory) { out[local_at + 30 + name_size - 1] = to_u8(47); }
+        _zip_copy(out, local_at + 30 + name_size, item.bytes);
+
+        _zip_put(out, central_at, 4, to_i64(33639248));
+        _zip_put(out, central_at + 4, 2, to_i64(788)); // Unix creator, ZIP 2.0.
+        _zip_metadata(out, central_at + 6, crc, size, name_size);
+        _zip_put(out, central_at + 38, 4, mode * to_i64(65536) + dos_attributes);
+        _zip_put(out, central_at + 42, 4, to_i64(local_at));
+        _zip_copy(out, central_at + 46, item.name);
+        if (item.directory) { out[central_at + 46 + name_size - 1] = to_u8(47); }
+
+        local_at += 30 + name_size + size;
+        central_at += 46 + name_size;
+        i += 1;
+    }
+
+    _zip_put(out, central_at, 4, to_i64(101010256));
+    _zip_put(out, central_at + 8, 2, to_i64(len(items)));
+    _zip_put(out, central_at + 10, 2, to_i64(len(items)));
+    _zip_put(out, central_at + 12, 4, to_i64(central_at - local_at));
+    _zip_put(out, central_at + 16, 4, to_i64(local_at));
+    return Result<string, ZipIssue>.Ok(string_from_bytes(out, total));
+}

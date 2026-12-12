@@ -41,6 +41,10 @@ jobs:
           set -eo pipefail
           export PATH="$PATH:$AEVIX_LLVM_BIN"
           test "$(llvm-config --version | cut -d. -f1)" = 23
+          openssl_dir="$RUNNER_TEMP/aevix-openssl"
+          bash tools/distribution/build_locked_openssl.sh "$openssl_dir"
+          IFS=$'\t' read -r AEVIX_OPENSSL_PREFIX _version _sha _notice < "$openssl_dir/provider.tsv"
+          export AEVIX_OPENSSL_PREFIX AEVIX_TEST_TLS=1
           mkdir -p "$RUNNER_TEMP/aevix-checks"
           tools/check-compiler.sh "$RUNNER_TEMP/aevix-checks" 2>&1 | tee "$RUNNER_TEMP/aevix-checks/compiler.log"
       - name: Upload compiler logs
@@ -92,6 +96,10 @@ jobs:
           set -euo pipefail
           export PATH="$AEVIX_LLVM_BIN:$PATH"
           test "$(llvm-config --version | cut -d. -f1)" = 23
+          openssl_dir="$RUNNER_TEMP/aevix-openssl"
+          bash tools/distribution/build_locked_openssl.sh "$openssl_dir"
+          IFS=$'\t' read -r AEVIX_OPENSSL_PREFIX _version _sha _notice < "$openssl_dir/provider.tsv"
+          export AEVIX_OPENSSL_PREFIX AEVIX_TEST_TLS=1
           mkdir -p "$RUNNER_TEMP/aevix-checks"
           tools/check-compiler.sh "$RUNNER_TEMP/aevix-checks" 2>&1 | tee "$RUNNER_TEMP/aevix-checks/compiler.log"
       - name: Upload compiler logs

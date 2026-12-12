@@ -4,6 +4,11 @@
 
 **Aevix** is a high-performance systems programming language designed to deliver C/C++-level speed with stronger safety guarantees.
 
+This is the Aevix 0.18.0 release guide. The installation command below
+uses the [v0.18.0 release assets](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0) when available.
+The [v0.17.0 release](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.17.0) and its [reference](docs/language/0.17.0/README.md)
+remain available independently.
+
 ## Philosophy
 
 Aevix aims to push beyond existing languages by combining:
@@ -21,7 +26,7 @@ Aevix aims to push beyond existing languages by combining:
 - **Arrays & slices** — fixed-size arrays (by value) and open slices (arena-allocated)
 - **String builtins** — split, join, trim, upper, lower, contains, replace, startswith, endswith, char_at, str_hash
 - **Language ergonomics** — f-string interpolation (`f"x={x}"`), `%` remainder, `match` statement and expression with exhaustive enum checking
-- **Standard library** — `std:text`, `std:io`, `std:math`, `std:collections` (slice helpers, hash maps/sets) shipped with the toolchain via `import "std:";`
+- **Standard library** — ships with the toolchain. The convenience import `std:` loads text, IO, math and collections; import other modules by name. See the [versioned library overview](docs/language/README.md).
 - **Hot regions** — `hot { }` marks a critical path: `hot` function attribute,
   loop vectorize/unroll metadata, cache-line aligned locals, allocation
   prefetch (`epoch` is rejected inside)
@@ -89,20 +94,19 @@ main.aev ──► [frontend: C++] ──► ast.json (schema v9)
 
 ## Install and build with Aevix
 
-Install [Aevix 0.17.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.17.0)
-on macOS ARM64 or Ubuntu 24.04 x86-64 without sudo. The command checks the
-pinned release's launcher checksum; the launcher then verifies signed
-components and only downloads LLVM when the compatible component is missing.
+[Aevix 0.18.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0) supports macOS ARM64 and Ubuntu 24.04 x86-64. The command checks the launcher checksum before running it; the launcher then verifies signed components. It reuses a compatible LLVM component when possible.
 
 ```sh
 (
-  set -e
-  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.17.0
+  set -eu
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.18.0
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh.sha256" -o "$temp/sha256"
-  read -r expected _ < "$temp/sha256"
+  read -r expected name < "$temp/sha256"
+  test "$name" = install-aevix.sh
+  printf '%s\n' "$expected" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'
   if command -v sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum "$temp/install.sh")
   else

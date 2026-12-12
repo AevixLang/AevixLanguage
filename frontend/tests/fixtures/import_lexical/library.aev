@@ -1,0 +1,65 @@
+import "dep.aev" as dep;
+
+pub struct Item { value: int }
+struct AliasReceiver { Flag: int }
+pub enum Tag { Zero, One }
+pub enum Payload { Empty, Value(Item) }
+pub func next(): int { return 7; }
+func private_name(): int { return 8; }
+pub func generic<T>(x: T): T { return x; }
+
+pub func parameter(next: Item): int {
+    return next.value + next() + private_name();
+}
+
+pub func scopes(): int {
+    let count = 0;
+    if (true) {
+        let private_name = Item { 2 };
+        count += private_name.value;
+    }
+    while (count < 3) {
+        let next = Item { 1 };
+        count += next.value;
+    }
+    hot {
+        let next = Item { 4 };
+        count += next.value;
+    }
+    epoch {
+        let next = Item { 5 };
+        count += next.value;
+    }
+    // Before the let, Tag in the initializer is the enum.
+    if (true) {
+        let Tag = match(Tag.One) { case Tag.Zero => Item { 100 }, default => Item { 6 } };
+        count += Tag.value;
+    }
+    // After that block the enum is visible again.
+    if (Tag.One != Tag.Zero) { count += 7; }
+    // A real alias qualified reference must still work when unshadowed.
+    if (dep.Flag.One != dep.Flag.Zero) { count += dep.helper(); }
+    let dep = AliasReceiver { 9 };
+    // This must not be rewritten as a reference to the imported dep.Flag.
+    return count + dep.Flag + dep.helper();
+}
+
+pub func loops(): int {
+    let sum = 0;
+    // A field use in the for condition and step still sees the initializer.
+    for (let next = Item { 0 }; next.value < 2; next.value += 1) {
+        sum += next.value;
+    }
+    let items = [Item { 3 }, Item { 4 }];
+    for next in items { sum += next.value; }
+    return sum + next();
+}
+
+pub func patterns(item: Item): int {
+    let outcome = Payload.Value(item);
+    let same = match(outcome) { case Payload.Value(next) => next.value, case Payload.Empty => 0 };
+    match(outcome) {
+        case Payload.Value(next): { return generic<int>(next.value) + same; }
+        case Payload.Empty: { return 0; }
+    }
+}

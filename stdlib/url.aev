@@ -1,0 +1,314 @@
+// Percent encoding of individual URI components, not of an entire URL.
+pub enum UrlCode { Limit, IncompleteEscape, InvalidHex, Scheme, Host, Port, Character }
+pub struct UrlIssue { code: UrlCode, position: int }
+
+pub func max_component_bytes(): int { return 1048576; }
+
+func _unreserved(b: int): bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+        (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126;
+}
+
+func _hex_value(b: int): int {
+    if (b >= 48 && b <= 57) { return b - 48; }
+    if (b >= 65 && b <= 70) { return b - 55; }
+    if (b >= 97 && b <= 102) { return b - 87; }
+    return -1;
+}
+
+func _err(code: UrlCode, at: int): Result<string, UrlIssue> {
+    return Result<string, UrlIssue>.Err(UrlIssue { code, at });
+}
+
+func _encode(input: string, space_as_plus: bool): Result<string, UrlIssue> {
+    let n = len(input);
+    if (n > max_component_bytes()) { return _err(UrlCode.Limit, max_component_bytes()); }
+    if (n == 0) { return Result<string, UrlIssue>.Ok(""); }
+    let i = 0;
+    let size = n;
+    while (i < n) {
+        let b = byte_at(input, i);
+        if (!_unreserved(b) && !(space_as_plus && b == 32)) { size += 2; }
+        i += 1;
+    }
+    let out = new u8[size];
+    let hex = "0123456789ABCDEF";
+    i = 0;
+    let j = 0;
+    while (i < n) {
+        let b = byte_at(input, i);
+        if (_unreserved(b)) {
+            out[j] = to_u8(b);
+            j += 1;
+        } else if (space_as_plus && b == 32) {
+            out[j] = to_u8(43);
+            j += 1;
+        } else {
+            out[j] = to_u8(37);
+            out[j + 1] = to_u8(byte_at(hex, b / 16));
+            out[j + 2] = to_u8(byte_at(hex, b % 16));
+            j += 3;
+        }
+        i += 1;
+    }
+    return Result<string, UrlIssue>.Ok(string_from_bytes(out, j));
+}
+
+func _decode(input: string, plus_as_space: bool): Result<string, UrlIssue> {
+    let n = len(input);
+    let limit = max_component_bytes();
+    if (n > limit * 3) { return _err(UrlCode.Limit, limit * 3); }
+    if (n == 0) { return Result<string, UrlIssue>.Ok(""); }
+    let cap = n;
+    if (cap > limit) { cap = limit; }
+    let out = new u8[cap];
+    let i = 0;
+    let j = 0;
+    while (i < n) {
+        if (j == cap) { return _err(UrlCode.Limit, i); }
+        let b = byte_at(input, i);
+        if (b == 37) {
+            if (n - i < 3) { return _err(UrlCode.IncompleteEscape, i); }
+            let hi = _hex_value(byte_at(input, i + 1));
+            if (hi < 0) { return _err(UrlCode.InvalidHex, i + 1); }
+            let lo = _hex_value(byte_at(input, i + 2));
+            if (lo < 0) { return _err(UrlCode.InvalidHex, i + 2); }
+            out[j] = to_u8(hi * 16 + lo);
+            i += 3;
+        } else {
+            if (plus_as_space && b == 43) { b = 32; }
+            out[j] = to_u8(b);
+            i += 1;
+        }
+        j += 1;
+    }
+    return Result<string, UrlIssue>.Ok(string_from_bytes(out, j));
+}
+
+pub func encode_component(input: string): Result<string, UrlIssue> { return _encode(input, false); }
+pub func decode_component(input: string): Result<string, UrlIssue> { return _decode(input, false); }
+pub func encode_query_value(input: string): Result<string, UrlIssue> { return _encode(input, true); }
+pub func decode_query_value(input: string): Result<string, UrlIssue> { return _decode(input, true); }
+
+// A parsed HTTP URI carries raw, still-escaped resource components. Authority
+// credentials and scoped IPv6 literals are intentionally unsupported.
+pub struct HttpUrl {
+    tls: bool,
+    ipv6_literal: bool,
+    host: string,
+    port: int,
+    path: string,
+    has_query: bool,
+    query: string,
+    has_fragment: bool,
+    fragment: string
+}
+
+func _http_err(code: UrlCode, at: int): Result<HttpUrl, UrlIssue> {
+    return Result<HttpUrl, UrlIssue>.Err(UrlIssue { code, at });
+}
+
+func _alpha(b: int): bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+}
+
+func _digit(b: int): bool { return b >= 48 && b <= 57; }
+
+func _ascii_eq(input: string, start: int, want: string): bool {
+    if (len(input) - start < len(want)) { return false; }
+    let i = 0;
+    while (i < len(want)) {
+        let b = byte_at(input, start + i);
+        if (b >= 65 && b <= 90) { b += 32; }
+        if (b != byte_at(want, i)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+func _pchar(b: int): bool {
+    return _unreserved(b) || b == 33 || b == 36 || b == 38 || b == 39 ||
+        b == 40 || b == 41 || b == 42 || b == 43 || b == 44 || b == 59 ||
+        b == 61 || b == 58 || b == 64;
+}
+
+func _check_component(input: string, begin: int, end: int, question: bool): int {
+    let i = begin;
+    while (i < end) {
+        let b = byte_at(input, i);
+        if (b == 37) {
+            if (end - i < 3) { return i; }
+            if (_hex_value(byte_at(input, i + 1)) < 0) { return i + 1; }
+            if (_hex_value(byte_at(input, i + 2)) < 0) { return i + 2; }
+            i += 3;
+        } else {
+            if (!_pchar(b) && b != 47 && !(question && b == 63)) { return i; }
+            i += 1;
+        }
+    }
+    return -1;
+}
+
+func _dns_label_end(input: string, from: int, end: int): int {
+    let start = from;
+    let i = from;
+    while (i < end) {
+        let b = byte_at(input, i);
+        if (b == 46) {
+            if (i == start || i - start > 63 || byte_at(input, i - 1) == 45) { return i; }
+            start = i + 1;
+        } else {
+            if (!_alpha(b) && !_digit(b) && b != 45) { return i; }
+            if (i == start && b == 45) { return i; }
+        }
+        i += 1;
+    }
+    if (i - start > 63 || byte_at(input, end - 1) == 45) { return end - 1; }
+    return -1;
+}
+
+func _valid_ipv4(input: string, start: int, end: int): bool {
+    let i = start;
+    let parts = 0;
+    while (i < end) {
+        let begin = i;
+        let value = 0;
+        while (i < end && _digit(byte_at(input, i))) {
+            value = value * 10 + byte_at(input, i) - 48;
+            i += 1;
+            if (i - begin > 3 || value > 255) { return false; }
+        }
+        if (i == begin || (i - begin > 1 && byte_at(input, begin) == 48)) { return false; }
+        parts += 1;
+        if (i == end) { return parts == 4; }
+        if (byte_at(input, i) != 46 || parts == 4) { return false; }
+        i += 1;
+    }
+    return false;
+}
+
+func _valid_ipv6(input: string, start: int, end: int): bool {
+    if (start >= end) { return false; }
+    let i = start;
+    let groups = 0;
+    let gap = false;
+    if (byte_at(input, i) == 58) {
+        if (i + 1 >= end || byte_at(input, i + 1) != 58) { return false; }
+        gap = true;
+        i += 2;
+    }
+    while (i < end) {
+        let begin = i;
+        let dotted = false;
+        while (i < end && byte_at(input, i) != 58) {
+            let b = byte_at(input, i);
+            if (b == 46) { dotted = true; }
+            else if (_hex_value(b) < 0) { return false; }
+            i += 1;
+        }
+        if (i == begin) { return false; }
+        if (dotted) {
+            if (i != end || !_valid_ipv4(input, begin, end)) { return false; }
+            groups += 2;
+        } else {
+            if (i - begin > 4) { return false; }
+            groups += 1;
+        }
+        if (groups > 8) { return false; }
+        if (i == end) { break; }
+        if (i + 1 < end && byte_at(input, i + 1) == 58) {
+            if (gap) { return false; }
+            gap = true;
+            i += 2;
+        } else {
+            i += 1;
+            if (i == end) { return false; }
+        }
+    }
+    if (gap) { return groups < 8; }
+    return groups == 8;
+}
+
+pub func parse_http(input: string): Result<HttpUrl, UrlIssue> {
+    let n = len(input);
+    if (n > 65536) { return _http_err(UrlCode.Limit, 65536); }
+    let tls = _ascii_eq(input, 0, "https://");
+    let start = 7;
+    if (tls) { start = 8; }
+    else if (!_ascii_eq(input, 0, "http://")) { return _http_err(UrlCode.Scheme, 0); }
+
+    let authority = start;
+    while (authority < n) {
+        let b = byte_at(input, authority);
+        if (b == 47 || b == 63 || b == 35) { break; }
+        authority += 1;
+    }
+    if (authority == start) { return _http_err(UrlCode.Host, start); }
+    let host_from = start;
+    let host_end = start;
+    let at = start;
+    let ipv6_literal = byte_at(input, at) == 91;
+    if (ipv6_literal) {
+        at += 1;
+        host_from = at;
+        while (at < authority && byte_at(input, at) != 93) { at += 1; }
+        host_end = at;
+        if (at == authority || host_end - host_from > 45 || !_valid_ipv6(input, host_from, host_end)) {
+            return _http_err(UrlCode.Host, host_from);
+        }
+        at += 1;
+    } else {
+        while (at < authority && byte_at(input, at) != 58) { at += 1; }
+        host_end = at;
+        if (host_end == host_from || host_end - host_from > 253) {
+            return _http_err(UrlCode.Host, host_from);
+        }
+        let invalid = _dns_label_end(input, host_from, host_end);
+        if (invalid >= 0) { return _http_err(UrlCode.Host, invalid); }
+    }
+    let port = 80;
+    if (tls) { port = 443; }
+    if (at < authority) {
+        if (byte_at(input, at) != 58) { return _http_err(UrlCode.Port, at); }
+        at += 1;
+        if (at == authority) { return _http_err(UrlCode.Port, at); }
+        port = 0;
+        while (at < authority) {
+            let b = byte_at(input, at);
+            if (!_digit(b)) { return _http_err(UrlCode.Port, at); }
+            port = port * 10 + b - 48;
+            if (port > 65535) { return _http_err(UrlCode.Port, at); }
+            at += 1;
+        }
+        if (port == 0) { return _http_err(UrlCode.Port, at - 1); }
+    }
+
+    let path_end = authority;
+    while (path_end < n && byte_at(input, path_end) != 63 && byte_at(input, path_end) != 35) {
+        path_end += 1;
+    }
+    let has_query = path_end < n && byte_at(input, path_end) == 63;
+    let query_from = path_end;
+    if (has_query) { query_from += 1; }
+    let query_end = query_from;
+    if (has_query) {
+        while (query_end < n && byte_at(input, query_end) != 35) { query_end += 1; }
+    }
+    let has_fragment = query_end < n && byte_at(input, query_end) == 35;
+    let fragment_from = query_end;
+    if (has_fragment) { fragment_from += 1; }
+
+    let invalid = _check_component(input, authority, path_end, false);
+    if (invalid >= 0) { return _http_err(UrlCode.Character, invalid); }
+    invalid = _check_component(input, query_from, query_end, true);
+    if (invalid >= 0) { return _http_err(UrlCode.Character, invalid); }
+    invalid = _check_component(input, fragment_from, n, true);
+    if (invalid >= 0) { return _http_err(UrlCode.Character, invalid); }
+    let path = "/";
+    if (path_end > authority) { path = substr(input, authority, path_end - authority); }
+    return Result<HttpUrl, UrlIssue>.Ok(HttpUrl {
+        tls, ipv6_literal, substr(input, host_from, host_end - host_from), port,
+        path, has_query, substr(input, query_from, query_end - query_from),
+        has_fragment, substr(input, fragment_from, n - fragment_from)
+    });
+}

@@ -1,0 +1,43 @@
+import "std:datetime" as clock;
+
+func check_offset(instant: clock.Instant, offset: int, expected: clock.FixedDateTime) {
+    match (clock.to_fixed_offset(instant, offset)) {
+        case Result.Ok(local): {
+            assert(local.year == expected.year && local.month == expected.month && local.day == expected.day);
+            assert(local.hour == expected.hour && local.minute == expected.minute && local.second == expected.second);
+            assert(local.nanoseconds == expected.nanoseconds && local.offset_minutes == expected.offset_minutes);
+            match (clock.from_fixed_offset(local)) {
+                case Result.Ok(result): {
+                    assert(result.seconds == instant.seconds && result.nanoseconds == instant.nanoseconds);
+                }
+                case Result.Err(problem): { exit(11); }
+            }
+        }
+        case Result.Err(problem): { exit(12); }
+    }
+}
+
+func check_bad_local(local: clock.FixedDateTime, expected: clock.TimeError) {
+    match (clock.from_fixed_offset(local)) {
+        case Result.Ok(result): { exit(13); }
+        case Result.Err(problem): { assert(problem == expected); }
+    }
+}
+
+func check_bad_projection(instant: clock.Instant, offset: int, expected: clock.TimeError) {
+    match (clock.to_fixed_offset(instant, offset)) {
+        case Result.Ok(result): { exit(14); }
+        case Result.Err(problem): { assert(problem == expected); }
+    }
+}
+
+check_bad_local(clock.FixedDateTime { 2024, 1, 1, 0, 0, 0, 0, 1440 }, clock.TimeError.InvalidOffset);
+check_bad_local(clock.FixedDateTime { 2024, 1, 1, 24, 0, 0, 0, 0 }, clock.TimeError.InvalidTime);
+check_bad_local(clock.FixedDateTime { 1900, 2, 29, 0, 0, 0, 0, 0 }, clock.TimeError.InvalidDate);
+check_bad_local(clock.FixedDateTime { 1, 1, 1, 0, 0, 0, 0, 1 }, clock.TimeError.Range);
+check_bad_local(clock.FixedDateTime { 9999, 12, 31, 23, 59, 59, 0, -1 }, clock.TimeError.Range);
+check_bad_projection(clock.Instant { to_i64(-719162) * to_i64(86400), 0 }, -1, clock.TimeError.Range);
+check_bad_projection(clock.Instant { to_i64(2932896) * to_i64(86400) + to_i64(86399), 0 }, 1, clock.TimeError.Range);
+check_bad_projection(clock.Instant { to_i64(0), 1000000000 }, 0, clock.TimeError.InvalidTime);
+
+// Python oracle inserts structured offset calls here.

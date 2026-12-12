@@ -1,0 +1,11 @@
+# std:dns
+
+[Русский](ru/stdlib-dns.ru.md)
+
+`resolve(host, family, timeout_ms)` returns a `Lookup` whose `code` is `DnsCode.None` on success. Read only the first `count` entries of `addresses`; each has a numeric `text`, `family` 4 or 6, and an IPv6 interface `scope` (0 for IPv4). Pass 0 for either family and a timeout from 0 to 60,000 ms. Numeric literals need no worker, system name lookup or network, and work even with a zero timeout. A zero timeout on a valid hostname returns `TimedOut`. Non-numeric names use the platform's system resolver; the OS may use hosts files, suffix search lists, DNS or other configured sources. Ordering is system-dependent; take no dependency on the first address or the presence of IPv6. Duplicate addresses (including scope) are removed. A seventeenth unique address is `TooMany`, not a silent truncation. Failures never expose a partial list.
+
+Input is ASCII labels of at most 63 bytes, 253 bytes total before an optional final dot. Hyphens may not start/end a label. Unqualified names are supported subject to resolver settings. Internationalized names must arrive already encoded to ASCII by the caller. Invalid input includes whitespace, URL syntax, bracketed or scoped IPv6, embedded NUL, and ambiguous legacy IPv4 forms. An IPv6 zone can be present in a result returned by the OS even though it is not accepted in literal input.
+
+A monotonic timeout bounds how long the caller waits (subject to normal OS scheduling). It does not cancel libc. In-flight lookups hold at most four worker slots per process, with no pending queue. A fifth lookup fails immediately with `Busy`; if libc stays blocked, a timed-out lookup keeps holding its slot. Each worker owns a hostname copy and result buffer until it and the caller release the job. The implementation uses an approximately 1 ms polling interval for portable monotonic waiting without descriptor or condition-clock differences. This work does not promise direct DNS records, application-level DNS caching, IDNA conversion, endpoint security policy, or support for Windows.
+
+Mac and Linux use POSIX pthreads, monotonic clocks, and `getaddrinfo`. System resolver behavior (including localhost family availability) can differ. The C fixture injects a localhost responder and error/blocking cases without public calls; actual number parsing still uses the platform's inet routines.

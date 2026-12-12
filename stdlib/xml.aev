@@ -1,0 +1,478 @@
+// Bounded UTF-8 XML 1.0 pull events. No DTD or external resolution.
+import "std:utf8" as utf;
+
+pub enum XmlCode { None, InputTooLarge, OutputTooLarge, InvalidUtf8, InvalidCharacter,
+    Syntax, UnsupportedDeclaration, InvalidName, InvalidReference, DuplicateAttribute,
+    MismatchedTag, MultipleRoots, MissingRoot, OutsideRoot, DepthLimit, AttributeLimit, NameLimit }
+pub enum EventKind { Start, Attribute, Text, End, Comment, Instruction, DocumentEnd }
+pub struct XmlIssue { code: XmlCode, position: int }
+pub struct Event { kind: EventKind, name: string, text: string, position: int }
+pub struct Reader {
+    source: string, at: int, names: int[], name_widths: int[], attributes: int[], attribute_widths: int[],
+    depth: int, attr_count: int, in_tag: bool, root_seen: bool, started: bool,
+    code: XmlCode, issue_at: int
+}
+
+pub func max_bytes(): int { return 1048576; }
+pub func max_depth(): int { return 64; }
+pub func max_attributes(): int { return 64; }
+pub func max_name_bytes(): int { return 256; }
+
+pub func reader(source: string): Reader {
+    return Reader { source, 0, new int[max_depth()], new int[max_depth()],
+                    new int[max_attributes()], new int[max_attributes()],
+                    0, 0, false, false, false, XmlCode.None, 0 };
+}
+
+func _char(c: int): bool {
+    return c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 55295) ||
+           (c >= 57344 && c <= 65533) || (c >= 65536 && c <= 1114111);
+}
+func _space(b: int): bool { return b == 32 || b == 9 || b == 10 || b == 13; }
+func _spaces(s: string, start: int): int {
+    let i = start;
+    while (i < len(s) && _space(byte_at(s, i))) { i += 1; }
+    return i;
+}
+func _at(s: string, at: int, prefix: string): bool {
+    if (at < 0 || at > len(s) || len(prefix) > len(s) - at) { return false; }
+    let i = 0;
+    while (i < len(prefix)) {
+        if (byte_at(s, at + i) != byte_at(prefix, i)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+func _same(s: string, left: int, right: int, count: int): bool {
+    let i = 0;
+    while (i < count) {
+        if (byte_at(s, left + i) != byte_at(s, right + i)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+func _end(s: string, at: int, terminator: string): int {
+    let i = at;
+    while (i < len(s)) {
+        if (_at(s, i, terminator)) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+func _validate(source: string): XmlIssue {
+    if (len(source) > max_bytes()) { return XmlIssue { XmlCode.InputTooLarge, max_bytes() }; }
+    let i = 0;
+    while (i < len(source)) {
+        let c = utf.utf8_decode_at(source, i);
+        if (c.status != 0) { return XmlIssue { XmlCode.InvalidUtf8, i }; }
+        if (!_char(c.scalar)) { return XmlIssue { XmlCode.InvalidCharacter, i }; }
+        i += c.width;
+    }
+    return XmlIssue { XmlCode.None, i };
+}
+func _name_start(c: int): bool {
+    return c == 58 || c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+        (c >= 192 && c <= 214) || (c >= 216 && c <= 246) || (c >= 248 && c <= 767) ||
+        (c >= 880 && c <= 893) || (c >= 895 && c <= 8191) || (c >= 8204 && c <= 8205) ||
+        (c >= 8304 && c <= 8591) || (c >= 11264 && c <= 12271) ||
+        (c >= 12289 && c <= 55295) || (c >= 63744 && c <= 64975) ||
+        (c >= 65008 && c <= 65533) || (c >= 65536 && c <= 983039);
+}
+func _name_char(c: int): bool {
+    return _name_start(c) || c == 45 || c == 46 || (c >= 48 && c <= 57) || c == 183 ||
+        (c >= 768 && c <= 879) || (c >= 8255 && c <= 8256);
+}
+func _name_end(s: string, start: int): int {
+    let lead = utf.utf8_decode_at(s, start);
+    if (lead.status != 0 || !_name_start(lead.scalar)) { return start; }
+    let i = start + lead.width;
+    while (i < len(s) && i - start <= max_name_bytes()) {
+        let c = utf.utf8_decode_at(s, i);
+        if (c.status != 0 || !_name_char(c.scalar)) { break; }
+        i += c.width;
+    }
+    return i;
+}
+func _error(code: XmlCode, position: int): Result<string, XmlIssue> {
+    return Result<string, XmlIssue>.Err(XmlIssue { code, position });
+}
+func _fail(r: ref Reader, code: XmlCode, position: int): Result<Event, XmlIssue> {
+    r.code = code;
+    r.issue_at = position;
+    return Result<Event, XmlIssue>.Err(XmlIssue { code, position });
+}
+func _event(kind: EventKind, name: string, text: string, position: int): Result<Event, XmlIssue> {
+    return Result<Event, XmlIssue>.Ok(Event { kind, name, text, position });
+}
+func _digit(b: int): int {
+    if (b >= 48 && b <= 57) { return b - 48; }
+    if (b >= 65 && b <= 70) { return b - 55; }
+    if (b >= 97 && b <= 102) { return b - 87; }
+    return -1;
+}
+func _entity(source: string, start: int, end: int): int {
+    if (start >= end) { return -1; }
+    if (byte_at(source, start) == 35) {
+        let i = start + 1;
+        let radix = 10;
+        if (i < end && byte_at(source, i) == 120) { i += 1; radix = 16; }
+        if (i == end) { return -1; }
+        let value = 0;
+        while (i < end) {
+            let digit = _digit(byte_at(source, i));
+            if (digit < 0 || digit >= radix || value > (1114111 - digit) / radix) { return -1; }
+            value = value * radix + digit;
+            i += 1;
+        }
+        if (_char(value)) { return value; }
+        return -1;
+    }
+    let n = end - start;
+    if (n == 2 && _at(source, start, "lt")) { return 60; }
+    if (n == 2 && _at(source, start, "gt")) { return 62; }
+    if (n == 3 && _at(source, start, "amp")) { return 38; }
+    if (n == 4 && _at(source, start, "apos")) { return 39; }
+    if (n == 4 && _at(source, start, "quot")) { return 34; }
+    return -1;
+}
+func _put(out: u8[], at: int, c: int): int {
+    if (c < 128) {
+        out[at] = to_u8(c);
+        return at + 1;
+    }
+    if (c < 2048) {
+        out[at] = to_u8(192 + c / 64);
+        out[at + 1] = to_u8(128 + c % 64);
+        return at + 2;
+    }
+    if (c < 65536) {
+        out[at] = to_u8(224 + c / 4096);
+        out[at + 1] = to_u8(128 + (c / 64) % 64);
+        out[at + 2] = to_u8(128 + c % 64);
+        return at + 3;
+    }
+    out[at] = to_u8(240 + c / 262144);
+    out[at + 1] = to_u8(128 + (c / 4096) % 64);
+    out[at + 2] = to_u8(128 + (c / 64) % 64);
+    out[at + 3] = to_u8(128 + c % 64);
+    return at + 4;
+}
+// mode 0 parsed text; 1 attribute; 2 literal (CDATA/comment/PI).
+func _decode(s: string, start: int, end: int, mode: int): Result<string, XmlIssue> {
+    if (end == start) { return Result<string, XmlIssue>.Ok(""); }
+    let out = new u8[end - start];
+    let i = start;
+    let j = 0;
+    while (i < end) {
+        let b = byte_at(s, i);
+        if (b == 38 && mode != 2) {
+            let close = i + 1;
+            while (close < end && byte_at(s, close) != 59) { close += 1; }
+            if (close == end) { return _error(XmlCode.InvalidReference, i); }
+            let value = _entity(s, i + 1, close);
+            if (value < 0) { return _error(XmlCode.InvalidReference, i); }
+            j = _put(out, j, value);
+            i = close + 1;
+        } else {
+            if ((mode == 1 && b == 60) || (mode == 0 && b == 93 && _at(s, i, "]]>"))) {
+                return _error(XmlCode.Syntax, i);
+            }
+            if (b == 13) {
+                if (i + 1 < end && byte_at(s, i + 1) == 10) { i += 1; }
+                b = 10;
+            }
+            if (mode == 1 && _space(b)) { b = 32; }
+            out[j] = to_u8(b);
+            j += 1;
+            i += 1;
+        }
+    }
+    return Result<string, XmlIssue>.Ok(string_from_bytes(out, j));
+}
+
+func _is_xml(s: string, at: int, n: int): bool {
+    if (n != 3) { return false; }
+    let x = byte_at(s, at);
+    let m = byte_at(s, at + 1);
+    let l = byte_at(s, at + 2);
+    return (x == 120 || x == 88) && (m == 109 || m == 77) && (l == 108 || l == 76);
+}
+struct DeclField { value: string, next: int }
+func _decl_field(s: string, at: int, end: int, key: string): DeclField {
+    if (at >= end || !_at(s, at, key)) { return DeclField { "", -1 }; }
+    let i = _spaces(s, at + len(key));
+    if (i >= end || byte_at(s, i) != 61) { return DeclField { "", -1 }; }
+    i = _spaces(s, i + 1);
+    if (i >= end) { return DeclField { "", -1 }; }
+    let q = byte_at(s, i);
+    if (q != 34 && q != 39) { return DeclField { "", -1 }; }
+    let j = i + 1;
+    while (j < end && byte_at(s, j) != q) { j += 1; }
+    if (j >= end) { return DeclField { "", -1 }; }
+    return DeclField { substr(s, i + 1, j - i - 1), j + 1 };
+}
+func _decl(s: string, at: int, end: int): bool {
+    let i = _spaces(s, at);
+    if (i == at) { return false; }
+    let version = _decl_field(s, i, end, "version");
+    if (version.next < 0 || version.value != "1.0") { return false; }
+    i = _spaces(s, version.next);
+    if (i == end) { return true; }
+    if (i == version.next) { return false; }
+    if (_at(s, i, "encoding")) {
+        let encoding = _decl_field(s, i, end, "encoding");
+        if (encoding.next < 0 || lower(encoding.value) != "utf-8") { return false; }
+        i = _spaces(s, encoding.next);
+        if (i == end) { return true; }
+        if (i == encoding.next) { return false; }
+    }
+    let standalone = _decl_field(s, i, end, "standalone");
+    return standalone.next >= 0 && (standalone.value == "yes" || standalone.value == "no") &&
+        _spaces(s, standalone.next) == end;
+}
+
+func _finish(r: ref Reader, at: int): Result<Event, XmlIssue> {
+    r.depth -= 1;
+    let name = substr(r.source, r.names[r.depth], r.name_widths[r.depth]);
+    return _event(EventKind.End, name, "", at);
+}
+
+pub func read_event(r: ref Reader): Result<Event, XmlIssue> {
+    if (r.code != XmlCode.None) { return _fail(ref r, r.code, r.issue_at); }
+    let s = r.source;
+    let n = len(s);
+    if (r.at < 0 || r.at > n || r.depth < 0 || r.depth > max_depth() ||
+        r.attr_count < 0 || r.attr_count > max_attributes() ||
+        len(r.names) != max_depth() || len(r.name_widths) != max_depth() ||
+        len(r.attributes) != max_attributes() || len(r.attribute_widths) != max_attributes() ||
+        (r.in_tag && r.depth == 0)) { return _fail(ref r, XmlCode.Syntax, 0); }
+    if (!r.started) {
+        let valid = _validate(s);
+        if (valid.code != XmlCode.None) { return _fail(ref r, valid.code, valid.position); }
+        r.started = true;
+        if (n >= 3 && byte_at(s, 0) == 239 && byte_at(s, 1) == 187 && byte_at(s, 2) == 191) { r.at = 3; }
+        if (_at(s, r.at, "<?xml") && _space(byte_at(s, r.at + 5))) {
+            let close = _end(s, r.at + 5, "?>");
+            if (close < 0) { return _fail(ref r, XmlCode.Syntax, r.at); }
+            if (!_decl(s, r.at + 5, close)) { return _fail(ref r, XmlCode.UnsupportedDeclaration, r.at); }
+            r.at = close + 2;
+        }
+    }
+    while (r.at < n) {
+        let start = r.at;
+        if (r.in_tag) {
+            let i = _spaces(s, start);
+            if (_at(s, i, "/>")) {
+                r.in_tag = false;
+                r.at = i + 2;
+                return _finish(ref r, i);
+            }
+            if (_at(s, i, ">")) {
+                r.in_tag = false;
+                r.at = i + 1;
+                continue;
+            }
+            if (i == start) { return _fail(ref r, XmlCode.Syntax, i); }
+            if (r.attr_count == max_attributes()) { return _fail(ref r, XmlCode.AttributeLimit, i); }
+            let end = _name_end(s, i);
+            if (end == i) { return _fail(ref r, XmlCode.InvalidName, i); }
+            if (end - i > max_name_bytes()) { return _fail(ref r, XmlCode.NameLimit, i); }
+            let name = substr(s, i, end - i);
+            let j = 0;
+            while (j < r.attr_count) {
+                if (r.attribute_widths[j] == end - i && _same(s, r.attributes[j], i, end - i)) {
+                    return _fail(ref r, XmlCode.DuplicateAttribute, i);
+                }
+                j += 1;
+            }
+            let eq = _spaces(s, end);
+            if (eq == n || byte_at(s, eq) != 61) { return _fail(ref r, XmlCode.Syntax, eq); }
+            let quote = _spaces(s, eq + 1);
+            let q = byte_at(s, quote);
+            if (q != 34 && q != 39) { return _fail(ref r, XmlCode.Syntax, quote); }
+            let close = quote + 1;
+            while (close < n && byte_at(s, close) != q) { close += 1; }
+            if (close == n) { return _fail(ref r, XmlCode.Syntax, close); }
+            r.attributes[r.attr_count] = i;
+            r.attribute_widths[r.attr_count] = end - i;
+            r.attr_count += 1;
+            r.at = close + 1;
+            match (_decode(s, quote + 1, close, 1)) {
+                case Result.Ok(text): { return _event(EventKind.Attribute, name, text, i); }
+                case Result.Err(issue): { return _fail(ref r, issue.code, issue.position); }
+            }
+        } else if (byte_at(s, start) != 60) {
+            if (r.depth == 0) {
+                let end = _spaces(s, start);
+                if (end < n && byte_at(s, end) != 60) { return _fail(ref r, XmlCode.OutsideRoot, end); }
+                r.at = end;
+                continue;
+            }
+            let end = start;
+            while (end < n && byte_at(s, end) != 60) { end += 1; }
+            r.at = end;
+            match (_decode(s, start, end, 0)) {
+                case Result.Ok(text): { return _event(EventKind.Text, "", text, start); }
+                case Result.Err(issue): { return _fail(ref r, issue.code, issue.position); }
+            }
+        } else if (_at(s, start, "</")) {
+            let begin = start + 2;
+            let end = _name_end(s, begin);
+            if (end == begin) { return _fail(ref r, XmlCode.InvalidName, begin); }
+            if (end - begin > max_name_bytes()) { return _fail(ref r, XmlCode.NameLimit, begin); }
+            let close = _spaces(s, end);
+            if (close == n || byte_at(s, close) != 62) { return _fail(ref r, XmlCode.Syntax, close); }
+            if (r.depth == 0 || r.name_widths[r.depth - 1] != end - begin ||
+                !_same(s, r.names[r.depth - 1], begin, end - begin)) {
+                return _fail(ref r, XmlCode.MismatchedTag, begin);
+            }
+            r.at = close + 1;
+            return _finish(ref r, start);
+        } else if (_at(s, start, "<!--")) {
+            let close = _end(s, start + 4, "--");
+            if (close < 0 || !_at(s, close, "-->")) { return _fail(ref r, XmlCode.Syntax, start); }
+            r.at = close + 3;
+            match (_decode(s, start + 4, close, 2)) {
+                case Result.Ok(text): { return _event(EventKind.Comment, "", text, start); }
+                case Result.Err(issue): { return _fail(ref r, issue.code, issue.position); }
+            }
+        } else if (_at(s, start, "<![CDATA[")) {
+            if (r.depth == 0) { return _fail(ref r, XmlCode.OutsideRoot, start); }
+            let close = _end(s, start + 9, "]]>");
+            if (close < 0) { return _fail(ref r, XmlCode.Syntax, start); }
+            r.at = close + 3;
+            match (_decode(s, start + 9, close, 2)) {
+                case Result.Ok(text): { return _event(EventKind.Text, "", text, start); }
+                case Result.Err(issue): { return _fail(ref r, issue.code, issue.position); }
+            }
+        } else if (_at(s, start, "<!")) {
+            return _fail(ref r, XmlCode.UnsupportedDeclaration, start);
+        } else if (_at(s, start, "<?")) {
+            let begin = start + 2;
+            let end = _name_end(s, begin);
+            if (end == begin) { return _fail(ref r, XmlCode.InvalidName, begin); }
+            if (end - begin > max_name_bytes()) { return _fail(ref r, XmlCode.NameLimit, begin); }
+            if (_is_xml(s, begin, end - begin)) { return _fail(ref r, XmlCode.UnsupportedDeclaration, start); }
+            let data = _spaces(s, end);
+            if (data == end && !_at(s, end, "?>")) { return _fail(ref r, XmlCode.Syntax, end); }
+            let close = _end(s, data, "?>");
+            if (close < 0) { return _fail(ref r, XmlCode.Syntax, start); }
+            r.at = close + 2;
+            match (_decode(s, data, close, 2)) {
+                case Result.Ok(text): { return _event(EventKind.Instruction, substr(s, begin, end - begin), text, start); }
+                case Result.Err(issue): { return _fail(ref r, issue.code, issue.position); }
+            }
+        } else {
+            let begin = start + 1;
+            let end = _name_end(s, begin);
+            if (end == begin) { return _fail(ref r, XmlCode.InvalidName, begin); }
+            if (end - begin > max_name_bytes()) { return _fail(ref r, XmlCode.NameLimit, begin); }
+            if (r.depth == 0 && r.root_seen) { return _fail(ref r, XmlCode.MultipleRoots, start); }
+            if (r.depth == max_depth()) { return _fail(ref r, XmlCode.DepthLimit, start); }
+            let name = substr(s, begin, end - begin);
+            r.root_seen = true;
+            r.names[r.depth] = begin;
+            r.name_widths[r.depth] = end - begin;
+            r.depth += 1;
+            r.attr_count = 0;
+            r.in_tag = true;
+            r.at = end;
+            return _event(EventKind.Start, name, "", start);
+        }
+    }
+    if (r.depth != 0) { return _fail(ref r, XmlCode.Syntax, n); }
+    if (!r.root_seen) { return _fail(ref r, XmlCode.MissingRoot, n); }
+    return _event(EventKind.DocumentEnd, "", "", n);
+}
+
+func _escape_for(c: int, attribute: bool): string {
+    if (c == 38) { return "&amp;"; }
+    if (c == 60) { return "&lt;"; }
+    if (c == 62) { return "&gt;"; }
+    if (c == 13) { return "&#13;"; }
+    if (attribute && c == 34) { return "&quot;"; }
+    if (attribute && c == 39) { return "&apos;"; }
+    if (attribute && c == 9) { return "&#9;"; }
+    if (attribute && c == 10) { return "&#10;"; }
+    return "";
+}
+func _escape(input: string, attribute: bool): Result<string, XmlIssue> {
+    let checked = _validate(input);
+    if (checked.code != XmlCode.None) { return _error(checked.code, checked.position); }
+    let n = len(input);
+    let size = n;
+    let i = 0;
+    while (i < n) {
+        let alt = _escape_for(byte_at(input, i), attribute);
+        if (len(alt) != 0) { size += len(alt) - 1; }
+        if (size > max_bytes()) { return _error(XmlCode.OutputTooLarge, i); }
+        i += 1;
+    }
+    if (size == n) { return Result<string, XmlIssue>.Ok(input); }
+    let out = new u8[size];
+    let j = 0;
+    i = 0;
+    while (i < n) {
+        let b = byte_at(input, i);
+        let alt = _escape_for(b, attribute);
+        if (len(alt) == 0) { out[j] = to_u8(b); j += 1; }
+        else {
+            let k = 0;
+            while (k < len(alt)) { out[j] = to_u8(byte_at(alt, k)); j += 1; k += 1; }
+        }
+        i += 1;
+    }
+    return Result<string, XmlIssue>.Ok(string_from_bytes(out, j));
+}
+
+pub func escape_text(input: string): Result<string, XmlIssue> { return _escape(input, false); }
+pub func escape_attribute(input: string): Result<string, XmlIssue> { return _escape(input, true); }
+
+func _name_issue(name: string): XmlIssue {
+    let checked = _validate(name);
+    if (checked.code != XmlCode.None) { return checked; }
+    if (len(name) > max_name_bytes()) { return XmlIssue { XmlCode.NameLimit, max_name_bytes() }; }
+    let end = _name_end(name, 0);
+    if (end == 0 || end != len(name)) { return XmlIssue { XmlCode.InvalidName, end }; }
+    return XmlIssue { XmlCode.None, end };
+}
+
+pub func text_element(name: string, content: string): Result<string, XmlIssue> {
+    let checked = _name_issue(name);
+    if (checked.code != XmlCode.None) { return _error(checked.code, checked.position); }
+    match (escape_text(content)) {
+        case Result.Ok(text): {
+            if (len(text) + len(name) * 2 + 5 > max_bytes()) { return _error(XmlCode.OutputTooLarge, len(content)); }
+            return Result<string, XmlIssue>.Ok("<" + name + ">" + text + "</" + name + ">");
+        }
+        case Result.Err(issue): { return _error(issue.code, issue.position); }
+    }
+}
+
+pub func write_attribute(name: string, content: string): Result<string, XmlIssue> {
+    let checked = _name_issue(name);
+    if (checked.code != XmlCode.None) { return _error(checked.code, checked.position); }
+    match (escape_attribute(content)) {
+        case Result.Ok(text): {
+            if (len(text) + len(name) + 4 > max_bytes()) { return _error(XmlCode.OutputTooLarge, len(content)); }
+            return Result<string, XmlIssue>.Ok(" " + name + "=\"" + text + "\"");
+        }
+        case Result.Err(issue): { return _error(issue.code, issue.position); }
+    }
+}
+
+pub func start_element(name: string): Result<string, XmlIssue> {
+    let checked = _name_issue(name);
+    if (checked.code != XmlCode.None) { return _error(checked.code, checked.position); }
+    return Result<string, XmlIssue>.Ok("<" + name + ">");
+}
+pub func end_element(name: string): Result<string, XmlIssue> {
+    let checked = _name_issue(name);
+    if (checked.code != XmlCode.None) { return _error(checked.code, checked.position); }
+    return Result<string, XmlIssue>.Ok("</" + name + ">");
+}
+pub func empty_element(name: string): Result<string, XmlIssue> {
+    let checked = _name_issue(name);
+    if (checked.code != XmlCode.None) { return _error(checked.code, checked.position); }
+    return Result<string, XmlIssue>.Ok("<" + name + "/>");
+}

@@ -1,0 +1,5 @@
+# Preserve exact, fingerprinted upstream source bytes in every checkout.
+backend/vendor/utf8proc/utf8proc.c -text
+backend/vendor/utf8proc/utf8proc.h -text
+backend/vendor/utf8proc/LICENSE.md -text
+backend/vendor/utf8proc/utf8proc_data.c -text -whitespace

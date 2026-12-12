@@ -1,0 +1,56 @@
+import "std:random" as rng;
+func expect_next(state: ref rng.Generator, expected: int) {
+    match (rng.next_integer(ref state)) {
+        case Result.Ok(value): { assert(value == expected); }
+        case Result.Err(problem): { exit(11); }
+    }
+}
+func expect_range(state: ref rng.Generator, lo: int, hi: int, expected: int) {
+    match (rng.between(ref state, lo, hi)) {
+        case Result.Ok(value): { assert(value == expected); }
+        case Result.Err(problem): { exit(12); }
+    }
+}
+let left = rng.seeded(to_i64(0));
+let right = rng.seeded(to_i64(0));
+expect_next(ref left, 48271);
+expect_next(ref right, 48271);
+expect_next(ref left, 182605794);
+expect_next(ref right, 182605794);
+expect_next(ref left, 1291394886);
+expect_next(ref right, 1291394886);
+expect_next(ref left, 1914720637);
+expect_next(ref right, 1914720637);
+expect_next(ref left, 2078669041);
+expect_next(ref right, 2078669041);
+expect_next(ref left, 407355683);
+expect_next(ref right, 407355683);
+expect_next(ref left, 1105902161);
+expect_next(ref right, 1105902161);
+expect_next(ref left, 854716505);
+expect_next(ref right, 854716505);
+expect_next(ref left, 564586691);
+expect_next(ref right, 564586691);
+expect_next(ref left, 1596680831);
+expect_next(ref right, 1596680831);
+let extreme_seed: i64 = -9223372036854775808;
+let extreme = rng.seeded(extreme_seed);
+expect_range(ref extreme, -2147483648, -2, -386170);
+expect_range(ref extreme, -1, 1, -1);
+expect_range(ref extreme, 10, 11, 10);
+expect_range(ref extreme, -100, 100, -21);
+expect_range(ref extreme, 0, 2147483646, 550516847);
+match (rng.between(ref extreme, -2147483648, 2147483647)) {
+    case Result.Err(problem): { assert(problem == rng.RandomIssue.Range); }
+    default: { exit(15); }
+}
+match (rng.between(ref extreme, 3, 3)) {
+    case Result.Err(problem): { assert(problem == rng.RandomIssue.Range); }
+    default: { exit(13); }
+}
+let invalid = rng.Generator { to_i64(0) };
+match (rng.next_integer(ref invalid)) {
+    case Result.Err(problem): { assert(problem == rng.RandomIssue.InvalidState); }
+    default: { exit(14); }
+}
+print "random ok";

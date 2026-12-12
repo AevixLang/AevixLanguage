@@ -1,0 +1,30 @@
+import "std:archive" as archive;
+import "std:io" as io;
+
+func reject(filename: string, target: string, expected: archive.RestoreCode) {
+    match (archive.restore_zip(io.read_file(filename), "output", target, 8, 8, to_i64(4096))) {
+        case Result.Ok(plan): { print plan.members; exit(10); }
+        case Result.Err(issue): { if (issue.code != expected) { print issue.code, issue.position; exit(11); } }
+    }
+}
+
+let bytes = io.read_file("fixtures/valid.zip");
+match (archive.plan_zip_restore(bytes, 8, 8, to_i64(4096))) {
+    case Result.Ok(plan): { assert(plan.members == 3 && plan.nodes == 3 && plan.bytes == to_i64(1204)); }
+    case Result.Err(issue): { print issue.code, issue.position; exit(12); }
+}
+match (archive.restore_zip(bytes, "output", "fresh", 8, 8, to_i64(4096))) {
+    case Result.Ok(plan): { assert(plan.members == 3 && plan.bytes == to_i64(1204)); }
+    case Result.Err(issue): { print issue.code, issue.position; exit(13); }
+}
+reject("fixtures/valid.zip", "existing", archive.RestoreCode.AlreadyExists);
+reject("fixtures/bad-content.zip", "damaged", archive.RestoreCode.Archive);
+reject("fixtures/path.zip", "bad-path", archive.RestoreCode.Archive);
+reject("fixtures/link.zip", "bad-link", archive.RestoreCode.Archive);
+reject("fixtures/duplicate.zip", "duplicate", archive.RestoreCode.Duplicate);
+reject("fixtures/conflict.zip", "conflict", archive.RestoreCode.PathConflict);
+match (archive.plan_zip_restore(bytes, 8, 8, to_i64(1203))) {
+    case Result.Ok(plan): { exit(14); }
+    case Result.Err(issue): { assert(issue.code == archive.RestoreCode.Limit); }
+}
+print "zip restore ok";

@@ -1,0 +1,38 @@
+import "std:net" as net;
+
+func check(family: net.Family, literal: string): Result<bool, net.NetError> {
+    let l = net.listen_literal(family, literal, 0, 1)?;
+    defer net.close_listener_on_exit(l);
+    let at = net.local_port(l)?;
+    let c = net.connect_literal(family, literal, at, 1200)?;
+    defer net.close_connection_on_exit(c);
+    let peer = net.accept(l, 1200)?;
+    defer net.close_connection_on_exit(peer);
+    assert(net.send_chunk(c, "ok", 1000)? == 2);
+    match (net.receive(peer, 2, 1000)) {
+        case net.ReceiveOutcome.Data(data): { assert(data == "ok"); }
+        default: { exit(6); }
+    }
+    return Result<bool, net.NetError>.Ok(true);
+}
+match (check(net.Family.IPv4, "127.0.0.1")) {
+    case Result.Ok(ok): { assert(ok); }
+    case Result.Err(problem): { exit(1); }
+}
+match (check(net.Family.IPv6, "::1")) {
+    case Result.Ok(ok): { assert(ok); }
+    case Result.Err(problem): { exit(2); }
+}
+match (net.listen_literal(net.Family.IPv4, "localhost", 0, 1)) {
+    case Result.Ok(listener): { exit(3); }
+    case Result.Err(problem): { assert(problem == net.NetError.InvalidArgument); }
+}
+match (net.listen_literal(net.Family.IPv6, "127.0.0.1", 0, 1)) {
+    case Result.Ok(listener): { exit(4); }
+    case Result.Err(problem): { assert(problem == net.NetError.InvalidArgument); }
+}
+match (net.listen_literal(net.Family.IPv4, "127.0.0.1", 0, 65)) {
+    case Result.Ok(listener): { exit(5); }
+    case Result.Err(problem): { assert(problem == net.NetError.InvalidArgument); }
+}
+print "literal TCP ok";

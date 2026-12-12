@@ -1,0 +1,50 @@
+import "std:http" as io;
+import "std:net" as net;
+
+func emit_response(connection: net.Connection, status: int, bytes: string, head_only: bool) {
+    match (io.write_response(io.borrow_tcp(connection.token), status, "application/octet-stream", bytes, head_only, 1000)) {
+        case Result.Ok(ok): { assert(ok); }
+        case Result.Err(problem): { print problem.code; exit(4); }
+    }
+}
+
+func serve(listener: net.Listener) {
+    let c = net.accept(listener, 3000);
+    match (c) {
+        case Result.Ok(connection): {
+            defer net.close_connection_on_exit(connection);
+            let request = io.read_request(io.borrow_tcp(connection.token), 10000, 300);
+            match (request) {
+                case Result.Ok(value): {
+                    if (value.method == "POST") { emit_response(connection, 200, value.body, false); }
+                    else { emit_response(connection, 200, "hello", value.method == "HEAD"); }
+                }
+                case Result.Err(problem): {
+                    match (problem.code) {
+                        case io.ExchangeCode.TimedOut: { emit_response(connection, 408, "", false); }
+                        case io.ExchangeCode.Truncated: { emit_response(connection, 400, "truncated", false); }
+                        case io.ExchangeCode.InvalidHead: { emit_response(connection, 400, "invalid header", false); }
+                        default: { exit(5); }
+                    }
+                }
+            }
+        }
+        case Result.Err(problem): { exit(3); }
+    }
+}
+
+func run() {
+    match (net.listen_loopback(net.Family.IPv4, 0, 4)) {
+        case Result.Ok(listener): {
+            defer net.close_listener_on_exit(listener);
+            match (net.local_port(listener)) {
+                case Result.Ok(port): { print port; assert(stdout_put("ready\n")); }
+                case Result.Err(problem): { exit(2); }
+            }
+            let i = 0;
+            while (i < 6) { epoch { serve(listener); } i += 1; }
+        }
+        case Result.Err(problem): { exit(1); }
+    }
+}
+run();

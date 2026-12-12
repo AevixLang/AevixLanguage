@@ -1,0 +1,55 @@
+import "std:net" as net;
+import "std:tls" as tls;
+import "std:https_server" as https;
+
+func serve(listener: net.Listener, server: tls.Server) {
+    match (net.accept(listener, 4000)) {
+        case Result.Ok(connection): {
+            defer net.close_connection_on_exit(connection);
+            match (tls.accept_over(server, connection.token, 1500)) {
+                case Result.Ok(secure): {
+                    defer tls.discard_on_exit(secure);
+                    let session = https.borrow_tls(secure.token);
+                    match (https.read_request(session, 10000, 1000)) {
+                        case Result.Ok(request): {
+                            let body = "hello";
+                            if (request.method == "POST") { body = request.body; }
+                            match (https.write_response(session, 200, "application/octet-stream", body,
+                                                        request.method == "HEAD", 1000)) {
+                                case Result.Ok(ok): { assert(ok); }
+                                case Result.Err(problem): { print problem.code; exit(10); }
+                            }
+                        }
+                        case Result.Err(problem): { print problem.code; exit(11); }
+                    }
+                    match (tls.close(secure, 500)) {
+                        case Result.Ok(ok): { assert(ok); }
+                        case Result.Err(problem): { exit(12); }
+                    }
+                }
+                case Result.Err(problem): { print problem; exit(13); }
+            }
+        }
+        case Result.Err(problem): { exit(14); }
+    }
+}
+
+func run(server: tls.Server) {
+    match (net.listen_loopback(net.Family.IPv4, 0, 4)) {
+        case Result.Ok(listener): {
+            defer net.close_listener_on_exit(listener);
+            match (net.local_port(listener)) {
+                case Result.Ok(port): { print port; assert(stdout_put("")); }
+                case Result.Err(problem): { exit(15); }
+            }
+            let i = 0;
+            while (i < 3) { epoch { serve(listener, server); } i += 1; }
+        }
+        case Result.Err(problem): { exit(16); }
+    }
+}
+match (tls.server_open(arg(0), arg(1))) {
+    case Result.Ok(server): { defer tls.server_close_on_exit(server); run(server); }
+    case Result.Err(problem): { print problem; exit(17); }
+}
+print "HTTPS service passed three requests";

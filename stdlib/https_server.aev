@@ -1,0 +1,178 @@
+import "std:http" as http;
+import "std:tls" as tls;
+import "std:time" as clock;
+
+pub enum ExchangeCode { InvalidArgument, TimedOut, Io, Truncated, InvalidHead }
+pub struct ExchangeIssue { code: ExchangeCode, position: int }
+pub struct Request {
+    method: string,
+    target: string,
+    http11: bool,
+    host: string,
+    body: string
+}
+pub struct Session { token: int }
+pub func borrow_tls(token: int): Session { return Session { token }; }
+
+func _start(timeout_ms: int): i64 {
+    if (timeout_ms < 1 || timeout_ms > 600000) { return to_i64(-1); }
+    let now = clock.monotonic_ns();
+    if (now < to_i64(0)) { return to_i64(-1); }
+    return now + to_i64(timeout_ms) * to_i64(1000000);
+}
+
+func _left(deadline: i64): int {
+    let now = clock.monotonic_ns();
+    if (now < to_i64(0)) { return -1; }
+    if (now >= deadline) { return 0; }
+    return to_int((deadline - now + to_i64(999999)) / to_i64(1000000));
+}
+
+func _tls_issue(kind: tls.TlsIssue): ExchangeCode {
+    if (kind == tls.TlsIssue.TimedOut) { return ExchangeCode.TimedOut; }
+    if (kind == tls.TlsIssue.InvalidArgument) { return ExchangeCode.InvalidArgument; }
+    return ExchangeCode.Io;
+}
+
+func _transport_issue(code: ExchangeCode): ExchangeIssue {
+    return ExchangeIssue { code, -1 };
+}
+
+func _request_error(code: ExchangeCode): Result<Request, ExchangeIssue> {
+    return Result<Request, ExchangeIssue>.Err(_transport_issue(code));
+}
+
+func _head_error(position: int): Result<Request, ExchangeIssue> {
+    return Result<Request, ExchangeIssue>.Err(ExchangeIssue { ExchangeCode.InvalidHead, position });
+}
+
+// Borrows a single connection for exactly one request. Preserve one read
+// deadline across all chunks. The caller must close the connection.
+pub func read_request(session: Session, body_limit: int, timeout_ms: int): Result<Request, ExchangeIssue> {
+    let connection = tls.Session { session.token };
+    let deadline = _start(timeout_ms);
+    if (deadline < to_i64(0) || body_limit < 0 || body_limit > http.max_body_limit()) {
+        return _request_error(ExchangeCode.InvalidArgument);
+    }
+    let buffer = new u8[http.head_limit()];
+    let used = 0;
+    let scan = 0;
+    let head_end = 0;
+    while (head_end == 0) {
+        let remain = len(buffer) - used;
+        if (remain == 0) {
+            return _head_error(used);
+        }
+        let block = 4096;
+        if (remain < block) { block = remain; }
+        let ms = _left(deadline);
+        if (ms < 0) { return _request_error(ExchangeCode.Io); }
+        if (ms == 0) { return _request_error(ExchangeCode.TimedOut); }
+        let failed = false;
+        let failure = ExchangeCode.Io;
+        epoch {
+            match (tls.receive(connection, block, ms)) {
+                case tls.ReceiveOutcome.Data(bytes): {
+                    let i = 0;
+                    while (i < len(bytes)) {
+                        buffer[used] = to_u8(byte_at(bytes, i));
+                        used += 1;
+                        i += 1;
+                    }
+                }
+                case tls.ReceiveOutcome.End: { failed = true; failure = ExchangeCode.Truncated; }
+                case tls.ReceiveOutcome.Failed(kind): { failed = true; failure = _tls_issue(kind); }
+            }
+        }
+        if (failed) { return _request_error(failure); }
+        while (used - scan >= 4 && head_end == 0) {
+            if (to_int(buffer[scan]) == 13 && to_int(buffer[scan + 1]) == 10 &&
+                to_int(buffer[scan + 2]) == 13 && to_int(buffer[scan + 3]) == 10) {
+                head_end = scan + 4;
+            }
+            scan += 1;
+        }
+    }
+    let parsed = http.parse_request_head(string_from_bytes(buffer, head_end), body_limit);
+    match (parsed) {
+        case Result.Ok(head): {
+            if (head.body_bytes == 0) {
+                return Result<Request, ExchangeIssue>.Ok(Request { head.method, head.target, head.http11, head.host, "" });
+            }
+            let body = new u8[head.body_bytes];
+            let stored = 0;
+            while (stored < len(body) && stored < used - head_end) {
+                body[stored] = buffer[head_end + stored];
+                stored += 1;
+            }
+            while (stored < len(body)) {
+                let ms = _left(deadline);
+                if (ms < 0) { return _request_error(ExchangeCode.Io); }
+                if (ms == 0) { return _request_error(ExchangeCode.TimedOut); }
+                let wanted = len(body) - stored;
+                if (wanted > 4096) { wanted = 4096; }
+                let failed = false;
+                let failure = ExchangeCode.Io;
+                epoch {
+                    match (tls.receive(connection, wanted, ms)) {
+                        case tls.ReceiveOutcome.Data(bytes): {
+                            let i = 0;
+                            while (i < len(bytes)) {
+                                body[stored] = to_u8(byte_at(bytes, i));
+                                stored += 1;
+                                i += 1;
+                            }
+                        }
+                        case tls.ReceiveOutcome.End: { failed = true; failure = ExchangeCode.Truncated; }
+                        case tls.ReceiveOutcome.Failed(kind): { failed = true; failure = _tls_issue(kind); }
+                    }
+                }
+                if (failed) { return _request_error(failure); }
+            }
+            return Result<Request, ExchangeIssue>.Ok(Request { head.method, head.target, head.http11, head.host, string_from_bytes(body, len(body)) });
+        }
+        case Result.Err(problem): { return _head_error(problem.position); }
+    }
+}
+
+func _send(connection: tls.Session, bytes: string, deadline: i64): Result<bool, ExchangeIssue> {
+    let off = 0;
+    while (off < len(bytes)) {
+        let ms = _left(deadline);
+        if (ms < 0) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.Io)); }
+        if (ms == 0) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.TimedOut)); }
+        let want = len(bytes) - off;
+        if (want > 4096) { want = 4096; }
+        let failed = false;
+        let failure = ExchangeCode.Io;
+        epoch {
+            match (tls.send_chunk(connection, substr(bytes, off, want), ms)) {
+                case Result.Ok(count): { off += count; }
+                case Result.Err(kind): { failed = true; failure = _tls_issue(kind); }
+            }
+        }
+        if (failed) { return Result<bool, ExchangeIssue>.Err(_transport_issue(failure)); }
+    }
+    return Result<bool, ExchangeIssue>.Ok(true);
+}
+
+// Caller computes the representation body even for HEAD, so the declared
+// length is accurate. The response always requests connection close.
+pub func write_response(session: Session, status: int, content_type: string,
+                        body: string, head_only: bool, timeout_ms: int): Result<bool, ExchangeIssue> {
+    let connection = tls.Session { session.token };
+    let deadline = _start(timeout_ms);
+    if (deadline < to_i64(0)) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+    match (http.response_head(status, content_type, len(body))) {
+        case Result.Ok(header): {
+            match (_send(connection, header, deadline)) {
+                case Result.Ok(ok): {
+                    if (head_only || len(body) == 0) { return Result<bool, ExchangeIssue>.Ok(ok); }
+                    return _send(connection, body, deadline);
+                }
+                case Result.Err(kind): { return Result<bool, ExchangeIssue>.Err(kind); }
+            }
+        }
+        case Result.Err(problem): { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+    }
+}

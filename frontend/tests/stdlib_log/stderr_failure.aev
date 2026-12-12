@@ -1,0 +1,7 @@
+import "std:log" as lg;
+let policy = lg.log_policy(lg.Level.Info);
+match (lg.log_stderr(policy, lg.Level.Error, "sink", "read-only output descriptor")) {
+    case lg.LogOutcome.Filtered: { exit(1); }
+    case lg.LogOutcome.Written: { exit(2); }
+    case lg.LogOutcome.Failed(problem): { assert(problem == lg.LogError.StderrWrite); print "write-failed"; }
+}

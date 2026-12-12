@@ -453,6 +453,9 @@ private:
             {"arena_epoch_id", "i64"},
             {"arg",    "string"},
             {"time_monotonic_ns", "i64"}, {"time_sleep_ns", "int"},
+            {"time_realtime_raw", "string"},
+            {"math_sadd_overflow_raw", "bool"}, {"math_smul_overflow_raw", "bool"},
+            {"math_fma_raw", "float"},
             {"read",   "string"},
             {"write",  "bool"},
             {"input",  "string"},
@@ -461,9 +464,44 @@ private:
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
+            {"entropy_bytes_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
+            {"process_spawn_raw", "string"},
+            {"process_wait_raw", "string"},
+            {"process_release_raw", "string"},
+            {"net_tcp_listen_loopback_raw", "int"},
+            {"net_tcp_listen_literal_raw", "int"},
+            {"net_tcp_local_port_raw", "int"},
+            {"net_tcp_connect_literal_raw", "int"},
+            {"net_tcp_accept_raw", "int"},
+            {"net_tcp_close_raw", "int"},
+            {"net_tcp_receive_raw", "string"},
+            {"net_tcp_send_raw", "int"},
+            {"tls_context_raw", "int"},
+            {"tls_context_close_raw", "int"},
+            {"tls_accept_raw", "int"},
+            {"tls_session_close_raw", "int"},
+            {"tls_receive_raw", "string"},
+            {"tls_send_raw", "int"},
+            {"udp_bind_raw", "int"},
+            {"udp_local_raw", "string"},
+            {"udp_close_raw", "int"},
+            {"udp_send_raw", "int"},
+            {"udp_receive_raw", "string"},
+            {"dns_resolve_raw", "string"},
+            {"https_get_raw", "string"},
+            {"https_request_raw", "string"},
+            {"fs_path_raw", "string"},
+            {"hash_digest_raw", "string"},
+            {"gzip_transform_raw", "string"},
+            {"unicode_transform_raw", "string"},
+            {"zip_payload_raw", "string"},
+            {"archive_stage_begin_raw", "int"},
+            {"archive_stage_write_raw", "int"},
+            {"archive_stage_commit_raw", "int"},
+            {"archive_stage_discard_raw", "int"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -1239,8 +1277,16 @@ std::string Checker::check_call(Call* c) {
         if (c->args.size() != 1)
             error("conversion function expects one argument", c->line, c->col);
         else {
+            const bool is_parse = c->callee == "to_int" || c->callee == "to_float";
+            unsigned long long magnitude;
+            bool negative;
+            if (!is_parse && unbox_int_literal(c->args[0].get(), magnitude, negative)) {
+                // A fixed cast supplies the literal's integer context; a
+                // negative literal must not be checked as int beforehand.
+                constant_fits(conversion_target(c->callee), c->args[0].get());
+                return conversion_target(c->callee);
+            }
             std::string t = infer(c->args[0].get());
-            bool is_parse = (c->callee == "to_int" || c->callee == "to_float");
             if (is_parse) {
                 if (t != "string" && !is_numeric(t))
                     error("conversion requires a numeric or string argument", c->line, c->col);
@@ -1262,6 +1308,33 @@ std::string Checker::check_call(Call* c) {
     if (bi != builtins().end()) {
         // Validate argument counts and types for builtins.
         const std::string& name = c->callee;
+        if (name == "math_sadd_overflow_raw" || name == "math_smul_overflow_raw") {
+            if (c->args.size() != 2) {
+                error(name + "() expects two i64 arguments", c->line, c->col);
+                return bi->second;
+            }
+            for (const auto& arg : c->args) {
+                if (infer(arg.get()) != "i64")
+                    error(name + "() requires i64 arguments", arg->line, arg->col);
+            }
+            return bi->second;
+        }
+        if (name == "math_fma_raw") {
+            if (c->args.size() != 3) {
+                error(name + "() expects three floating-point arguments", c->line, c->col);
+                return bi->second;
+            }
+            for (const auto& arg : c->args) {
+                const auto type = infer(arg.get());
+                if (type != "float" && type != "f32" && type != "f64")
+                    error(name + "() requires floating-point arguments", arg->line, arg->col);
+            }
+            return bi->second;
+        }
+        if (name == "time_realtime_raw") {
+            if (!c->args.empty()) error(name + "() expects no arguments", c->line, c->col);
+            return bi->second;
+        }
         if (name == "time_monotonic_ns" || name == "time_sleep_ns") {
             if (name == "time_monotonic_ns") {
                 if (!c->args.empty()) error(name + "() expects no arguments", c->line, c->col);
@@ -1272,17 +1345,209 @@ std::string Checker::check_call(Call* c) {
             }
             return bi->second;
         }
-        if (name == "process_capture_raw") {
+        if (name.compare(0, 8, "net_tcp_") == 0) {
+            size_t count = 0;
+            size_t string_arg = static_cast<size_t>(-1);
+            if (name == "net_tcp_listen_loopback_raw") { count = 3; }
+            else if (name == "net_tcp_listen_literal_raw") { count = 4; string_arg = 1; }
+            else if (name == "net_tcp_local_port_raw") { count = 1; }
+            else if (name == "net_tcp_connect_literal_raw") { count = 4; string_arg = 1; }
+            else if (name == "net_tcp_accept_raw") { count = 2; }
+            else if (name == "net_tcp_close_raw") { count = 2; }
+            else if (name == "net_tcp_receive_raw") { count = 3; }
+            else if (name == "net_tcp_send_raw") { count = 3; string_arg = 1; }
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == string_arg ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name.compare(0, 14, "archive_stage_") == 0) {
+            const bool begin = name == "archive_stage_begin_raw";
+            const bool write = name == "archive_stage_write_raw";
+            const std::size_t count = begin ? 2 : (write ? 6 : 1);
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                const bool bytes = begin || (write && (i == 1 || i == 2));
+                if (bytes ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "zip_payload_raw") {
+            if (c->args.size() != 6) {
+                error(name + "() expects archive, offsets, sizes, CRC32 and method", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? type != "string" : (i == 4 ? type != "u32" : (type != "int" && type != "i32")))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "fs_path_raw") {
+            if (c->args.size() != 2) {
+                error(name + "() expects a selector and 1 byte string argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? (type != "int" && type != "i32") : type != "string")
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "hash_digest_raw") {
+            if (c->args.size() != 3) {
+                error(name + "() expects a selector and 2 byte string argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? (type != "int" && type != "i32") : type != "string")
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "unicode_transform_raw") {
+            if (c->args.size() != 2) {
+                error(name + "() expects bytes and an operation", c->line, c->col);
+                return bi->second;
+            }
+            const auto type = infer(c->args[1].get());
+            if (infer(c->args[0].get()) != "string" || (type != "int" && type != "i32"))
+                error(name + "() expects (string, int)", c->line, c->col);
+            return bi->second;
+        }
+        if (name == "gzip_transform_raw") {
+            if (c->args.size() != 3) {
+                error(name + "() expects bytes, an output limit and a mode", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "entropy_bytes_raw") {
+            if (c->args.size() != 1) {
+                error(name + "() expects one argument", c->line, c->col);
+            } else {
+                const auto type = infer(c->args[0].get());
+                if (type != "int" && type != "i32")
+                    error(name + "() count must be int or i32", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name.compare(0, 4, "tls_") == 0) {
+            const bool context = name == "tls_context_raw";
+            size_t count = 3;
+            if (context || name == "tls_session_close_raw") count = 2;
+            if (name == "tls_context_close_raw") count = 1;
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                const bool bytes = context || (name == "tls_send_raw" && i == 1);
+                if (bytes ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "udp_bind_raw" || name == "udp_send_raw" || name == "udp_receive_raw" ||
+            name == "udp_local_raw" || name == "udp_close_raw") {
+            const bool bind = name == "udp_bind_raw";
+            const bool send = name == "udp_send_raw";
+            size_t count = bind ? 4 : (send ? 7 : (name == "udp_receive_raw" ? 3 : 1));
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto type = infer(c->args[i].get());
+                const bool bytes = (bind && i == 1) || (send && (i == 2 || i == 5));
+                const bool scope = (bind && i == 2) || (send && i == 3);
+                if (bytes ? type != "string" : (scope ? type != "u32" : (type != "int" && type != "i32")))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "dns_resolve_raw") {
+            if (c->args.size() != 3) {
+                error(name + "() expects name, family and deadline", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i == 0 ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "https_request_raw") {
+            if (c->args.size() != 6) {
+                error(name + "() expects a method, URL, CA, request body, timeout and body limit", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i >= 1 && i <= 3 ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "https_get_raw") {
             if (c->args.size() != 4) {
-                error("process_capture_raw() expects an executable, string[] arguments, timeout and limit", c->line, c->col);
+                error(name + "() expects URL and CA strings, timeout and body limit", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i < 2 ? type != "string" : (type != "int" && type != "i32"))
+                    error(name + "() received an argument of the wrong type", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "process_capture_raw" || name == "process_spawn_raw") {
+            const bool capture = name == "process_capture_raw";
+            if (c->args.size() != (capture ? 4u : 2u)) {
+                error(capture ? "process_capture_raw() expects an executable, string[] arguments, timeout and limit"
+                              : "process_spawn_raw() expects an executable and string[] arguments", c->line, c->col);
                 return "string";
             }
             if (infer(c->args[0].get()) != "string" || !assignable_expr("string[]", c->args[1].get()))
-                error("process_capture_raw() expects a string executable and string[] arguments", c->line, c->col);
-            for (std::size_t i = 2; i < 4; ++i) {
+                error(name + "() expects a string executable and string[] arguments", c->line, c->col);
+            for (std::size_t i = 2; i < c->args.size(); ++i) {
                 const auto type = infer(c->args[i].get());
                 if (type != "int" && type != "i32")
                     error("process_capture_raw() timeout and limit must be int", c->line, c->col);
+            }
+            return "string";
+        }
+        if (name == "process_wait_raw" || name == "process_release_raw") {
+            const auto count = name == "process_wait_raw" ? 2u : 1u;
+            if (c->args.size() != count) {
+                error(name + "() expects " + std::to_string(count) + " int argument(s)", c->line, c->col);
+                return "string";
+            }
+            for (const auto& arg : c->args) {
+                const auto type = infer(arg.get());
+                if (type != "int" && type != "i32")
+                    error(name + "() expects int arguments", c->line, c->col);
             }
             return "string";
         }

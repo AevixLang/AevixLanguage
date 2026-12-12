@@ -30,7 +30,7 @@ func TestExecutableRootDistinguishesCheckoutAndInstalledSymlink(t *testing.T) {
 		t.Fatalf("checkout root = %q", got)
 	}
 	prefix := filepath.Join(d, "тест prefix")
-	testLayout(t, prefix, installLayout{1, releaseVersion, runtime.GOOS + "-" + runtime.GOARCH})
+	testLayout(t, prefix, installLayout{Schema: 1, Version: releaseVersion, Target: runtime.GOOS + "-" + runtime.GOARCH})
 	bin := filepath.Join(prefix, "bin")
 	if err := os.MkdirAll(bin, 0755); err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestInstalledLLVMMissingDoesNotFallBackToPATH(t *testing.T) {
 	old := rootDir
 	t.Cleanup(func() { rootDir = old })
 	rootDir = t.TempDir()
-	testLayout(t, rootDir, installLayout{1, releaseVersion, runtime.GOOS + "-" + runtime.GOARCH})
+	testLayout(t, rootDir, installLayout{Schema: 1, Version: releaseVersion, Target: runtime.GOOS + "-" + runtime.GOARCH})
 	path := t.TempDir()
 	if err := os.WriteFile(filepath.Join(path, "opt"), []byte("fake"), 0755); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestInstalledLLVMMissingDoesNotFallBackToPATH(t *testing.T) {
 	if p, err := findLLVMTool("opt"); err == nil || !strings.Contains(err.Error(), "bundled LLVM tool opt") {
 		t.Fatalf("wanted a missing bundled tool error, got path=%q err=%v", p, err)
 	}
-	testLayout(t, rootDir, installLayout{1, "incorrect", runtime.GOOS + "-" + runtime.GOARCH})
+	testLayout(t, rootDir, installLayout{Schema: 1, Version: "incorrect", Target: runtime.GOOS + "-" + runtime.GOARCH})
 	if _, err := readInstallLayout(rootDir); err == nil {
 		t.Fatal("accepted mismatched version")
 	}

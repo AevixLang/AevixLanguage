@@ -1,0 +1,97 @@
+
+import "std:calendar" as c;
+func epoch_case(text: string, value: int) {
+    match (c.parse_date(text)) {
+        case Result.Ok(day): {
+            match (c.to_epoch_day(day)) {
+                case Result.Ok(number): { assert(number == value); }
+                case Result.Err(problem): { exit(10); }
+            }
+        }
+        case Result.Err(problem): { exit(11); }
+    }
+    match (c.from_epoch_day(value)) {
+        case Result.Ok(day): {
+            match (c.format_date(day)) {
+                case Result.Ok(rendered): { assert(rendered == text); }
+                case Result.Err(problem): { exit(12); }
+            }
+        }
+        case Result.Err(problem): { exit(13); }
+    }
+}
+func addition(year: int, month: int, day: int, offset: int, expected: string) {
+    match (c.add_days(c.Date {year, month, day}, offset)) {
+        case Result.Ok(value): {
+            match (c.format_date(value)) {
+                case Result.Ok(text): { assert(text == expected); }
+                case Result.Err(problem): { exit(14); }
+            }
+        }
+        case Result.Err(problem): { exit(15); }
+    }
+}
+func failure(input: string, expected: c.DateError) {
+    match (c.parse_date(input)) {
+        case Result.Ok(day): { exit(16); }
+        case Result.Err(problem): { assert(problem == expected); }
+    }
+}
+func range_failure(number: int) {
+    match (c.from_epoch_day(number)) {
+        case Result.Ok(day): { exit(17); }
+        case Result.Err(problem): { assert(problem == c.DateError.Range); }
+    }
+}
+
+epoch_case("0001-01-01", -719162);
+epoch_case("1356-01-25", -224235);
+epoch_case("1411-05-15", -204037);
+epoch_case("1900-02-28", -25509);
+epoch_case("1900-03-01", -25508);
+epoch_case("1942-01-21", -10207);
+epoch_case("1969-12-31", -1);
+epoch_case("1970-01-01", 0);
+epoch_case("2000-02-29", 11016);
+epoch_case("2002-12-18", 12039);
+epoch_case("2082-07-29", 41117);
+epoch_case("2102-03-17", 48287);
+epoch_case("2253-02-22", 103416);
+epoch_case("2274-01-23", 111056);
+epoch_case("2300-04-26", 120645);
+epoch_case("2694-07-29", 264645);
+epoch_case("2727-03-06", 276552);
+epoch_case("2751-04-15", 285358);
+epoch_case("2915-07-22", 345356);
+epoch_case("3038-10-07", 390358);
+epoch_case("3394-02-03", 520139);
+epoch_case("3726-09-22", 641630);
+epoch_case("3842-12-16", 684083);
+epoch_case("5155-02-21", 1163348);
+epoch_case("5264-04-19", 1203218);
+epoch_case("5510-07-11", 1293149);
+epoch_case("5622-05-29", 1334014);
+epoch_case("5674-04-21", 1352969);
+epoch_case("5996-08-30", 1470708);
+epoch_case("7214-11-13", 1915648);
+epoch_case("7596-08-12", 2055078);
+epoch_case("7750-05-19", 2111240);
+epoch_case("7946-04-15", 2182793);
+epoch_case("8439-06-16", 2362920);
+epoch_case("8756-08-16", 2478763);
+epoch_case("9040-08-09", 2582485);
+epoch_case("9315-02-20", 2682756);
+epoch_case("9945-03-09", 2912876);
+epoch_case("9999-12-31", 2932896);
+addition(2000, 2, 28, 1, "2000-02-29");
+addition(1900, 2, 28, 1, "1900-03-01");
+addition(1970, 1, 1, -1, "1969-12-31");
+failure("0000-01-01", c.DateError.InvalidDate);
+failure("1900-02-29", c.DateError.InvalidDate);
+failure("2024-12-32", c.DateError.InvalidDate);
+failure("2024-1-01", c.DateError.InvalidFormat);
+failure("2024-01-01 ", c.DateError.InvalidFormat);
+failure("2024-01-0a", c.DateError.InvalidFormat);
+range_failure(-2147483648);
+range_failure(2147483647);
+print "calendar ok";

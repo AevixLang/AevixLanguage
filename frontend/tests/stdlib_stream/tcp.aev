@@ -1,0 +1,70 @@
+import "std:net" as net;
+import "std:stream" as st;
+import "std:io" as io;
+
+func write_to_disk(source: ref st.Reader, path: string, maximum: i64) {
+    match (io.begin_atomic_output(path)) {
+        case Result.Ok(file): {
+            defer io.discard_output_on_exit(file);
+            let sink = st.borrow_atomic_file(file.token);
+            match (st.copy(ref source, sink, 93, maximum)) {
+                case Result.Ok(count): { assert(count == maximum); }
+                case Result.Err(problem): { print problem.code; exit(10); }
+            }
+            match (io.commit_output(file)) {
+                case Result.Ok(ok): { assert(ok); }
+                case Result.Err(kind): { exit(11); }
+            }
+        }
+        case Result.Err(problem): { exit(12); }
+    }
+}
+
+func check(payload: string, path: string): Result<bool, net.NetError> {
+    let l = net.listen_loopback(net.Family.IPv4, 0, 1)?;
+    defer net.close_listener_on_exit(l);
+    let at = net.local_port(l)?;
+    let c = net.connect_literal(net.Family.IPv4, "127.0.0.1", at, 1000)?;
+    defer net.close_connection_on_exit(c);
+    let peer = net.accept(l, 1000)?;
+    defer net.close_connection_on_exit(peer);
+    let read = st.borrow_tcp_input(peer.token, 20);
+    match (st.read(ref read, 10)) {
+        case st.ReadOutcome.Failed(problem): { assert(problem == st.ReadError.TimedOut); }
+        default: { exit(13); }
+    }
+    let source = st.from_memory(payload);
+    let sink = st.borrow_tcp_output(c.token, 1000);
+    match (st.copy(ref source, sink, 5030, to_i64(len(payload)))) {
+        case Result.Ok(count): { assert(count == to_i64(len(payload))); }
+        case Result.Err(issue): { print issue.code; exit(14); }
+    }
+    assert(net.close_connection(c)?);
+    let received = st.borrow_tcp_input(peer.token, 1000);
+    write_to_disk(ref received, path, to_i64(len(payload)));
+    match (st.read(ref received, 10)) {
+        case st.ReadOutcome.End: {}
+        default: { exit(15); }
+    }
+    match (st.write_chunk(sink, "x")) {
+        case Result.Err(problem): { assert(problem == st.WriteError.InvalidArgument); }
+        default: { exit(16); }
+    }
+    let invalid = st.borrow_tcp_input(peer.token, 600001);
+    match (st.read(ref invalid, 1)) {
+        case st.ReadOutcome.Failed(problem): { assert(problem == st.ReadError.InvalidArgument); }
+        default: { exit(17); }
+    }
+    return Result<bool, net.NetError>.Ok(true);
+}
+let n = 8200;
+let bytes = new u8[n];
+let i = 0;
+while (i < n) { bytes[i] = to_u8(i % 256); i += 1; }
+let data = string_from_bytes(bytes, n);
+match (check(data, arg(0))) {
+    case Result.Ok(ok): { assert(ok); }
+    case Result.Err(problem): { print problem; exit(18); }
+}
+assert(io.read_file(arg(0)) == data);
+print "stream TCP ok";

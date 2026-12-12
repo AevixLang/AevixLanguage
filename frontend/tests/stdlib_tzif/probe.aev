@@ -1,0 +1,39 @@
+import "std:tzif" as tzif;
+import "std:io" as io;
+
+func signed_seconds(input: string): i64 {
+    let first = byte_at(input, 0);
+    let value = to_i64(first);
+    if (first >= 128) { value -= to_i64(256); }
+    let i = 1;
+    while (i < 8) {
+        value = value * to_i64(256) + to_i64(byte_at(input, i));
+        i += 1;
+    }
+    return value;
+}
+
+func error(problem: tzif.Error) {
+    if (problem == tzif.Error.Malformed) { print "malformed"; }
+    else if (problem == tzif.Error.Limit) { print "limit"; }
+    else if (problem == tzif.Error.UnsupportedVersion) { print "version"; }
+    else if (problem == tzif.Error.LeapTable) { print "leap"; }
+    else if (problem == tzif.Error.OutsideTable) { print "outside"; }
+    else if (problem == tzif.Error.UnknownLocalTime) { print "unknown"; }
+    else { print "unexpected"; }
+    exit(30);
+}
+
+let input = io.read_file_bounded(arg(0), tzif.max_bytes() + 1);
+let query = io.read_file_bounded(arg(1), 8);
+assert(input.code == 0 && query.code == 0 && len(query.data) == 8);
+let zone = tzif.parse(input.data);
+if (zone.status != tzif.Error.Ok) { error(zone.status); }
+match (tzif.lookup(zone, signed_seconds(query.data))) {
+    case Result.Ok(value): {
+        print value.utc_offset_seconds;
+        print value.is_dst;
+        print value.designation;
+    }
+    case Result.Err(problem): { error(problem); }
+}

@@ -251,6 +251,40 @@ int32_t __aevix_write_file(const uint8_t* path, const uint8_t* data, int32_t len
 static int aevix_stdin_line_used;
 #include "aevix_terminal_input.inc"
 #include "aevix_process.inc"
+#include "aevix_child.inc"
+#include "aevix_child_adapter.inc"
+#include "aevix_net_tcp.inc"
+#include "aevix_net_udp.inc"
+/* Ownership transfer to the optional TLS archive. The old TCP token
+ * cannot close or reuse the descriptor after a successful transfer. */
+int __aevix_net_take_for_tls(int32_t token) {
+#if defined(_WIN32)
+    (void)token;
+    return -5;
+#else
+    if (pthread_mutex_lock(&aevix_net_table_lock) != 0) return -1;
+    struct aevix_net_slot *slot = aevix_net_lookup(token, NET_CONNECTION);
+    int fd = -4;
+    if (slot) {
+        fd = slot->fd;
+        slot->kind = 0;
+        slot->serial += 1;
+    }
+    pthread_mutex_unlock(&aevix_net_table_lock);
+    return fd;
+#endif
+}
+
+#include "aevix_dns.inc"
+#include "aevix_https.inc"
+#include "aevix_gzip.inc"
+#include "aevix_hash.inc"
+#include "aevix_fs.inc"
+#include "aevix_rooted_output.inc"
+
+/* Keep entropy in the single runtime translation unit used by all bundles. */
+#include "aevix_entropy.c"
+#include "entropy-adapter.inc"
 
 static int aevix_terminal_keys_owns_input(void) {
 #if defined(_WIN32)
@@ -1154,6 +1188,8 @@ double __aevix_exp_f64(double x) { return exp(x); }
 double __aevix_floor_f64(double x) { return floor(x); }
 double __aevix_ceil_f64(double x) { return ceil(x); }
 double __aevix_pow_f64(double base, double exp) { return pow(base, exp); }
+
+#include "aevix_wallclock.inc"
 
 /* Time is independent of the arena and the local calendar. POSIX clock
  * samples are converted without overflowing the signed language type. */

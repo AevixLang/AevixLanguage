@@ -1,0 +1,25 @@
+import "std:gzip" as gz;
+import "std:io" as io;
+
+func error_id(code: gz.GzipError): int {
+    return match(code) {
+        case gz.GzipError.InvalidArgument => 1,
+        case gz.GzipError.Limit => 2,
+        case gz.GzipError.Format => 3,
+        case gz.GzipError.Memory => 4,
+        default => 5
+    };
+}
+func report(result: Result<string, gz.GzipError>) {
+    match (result) {
+        case Result.Ok(bytes): {
+            print 0, len(bytes);
+            if (len(bytes) > 0) { assert(stdout_put(bytes)); }
+        }
+        case Result.Err(problem): { print error_id(problem), 0; }
+    }
+}
+let payload = io.read_file(arg(2));
+let limit = to_int(arg(1));
+if (arg(0) == "encode") { report(gz.compress(payload, limit)); }
+else { report(gz.decompress(payload, limit)); }

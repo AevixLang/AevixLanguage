@@ -34,7 +34,7 @@ def compile_and_run(tmp_path, source, sos):
 
 
 def calls_in_function(ir, name):
-    func = re.search(r"^define[^\n]*@" + name + r"\([^\n]*\{\n(.*?)^}", ir, re.S | re.M)
+    func = re.search(r"^define[^\n]*@" + "__aevix_user_" + re.escape(name) + r"\([^\n]*\{\n(.*?)^}", ir, re.S | re.M)
     assert func, (name, ir)
     return len(re.findall(r"\bcall\b[^\n]*@__aevix_oob\(", func.group(1)))
 

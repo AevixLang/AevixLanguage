@@ -1,17 +1,17 @@
 // UTF-8 is opt-in: ordinary strings remain byte slices.
-struct Utf8Scalar {
+pub struct Utf8Scalar {
     status: int,  // 0 scalar, 1 end, 2 malformed, 3 offset out of range
     scalar: int,
     width: int
 }
 
-struct Utf8Validation {
+pub struct Utf8Validation {
     ok: bool,
     offset: int,  // first malformed sequence start, or byte length on success
     count: int    // number of scalars in the valid prefix
 }
 
-func utf8_decode_at(text: string, offset: int): Utf8Scalar {
+pub func utf8_decode_at(text: string, offset: int): Utf8Scalar {
     let length = len(text);
     if (offset < 0 || offset > length) { return Utf8Scalar { 3, 0, 0 }; }
     if (offset == length) { return Utf8Scalar { 1, 0, 0 }; }
@@ -59,7 +59,7 @@ func utf8_decode_at(text: string, offset: int): Utf8Scalar {
     return Utf8Scalar { 0, scalar, width };
 }
 
-func utf8_validate(text: string): Utf8Validation {
+pub func utf8_validate(text: string): Utf8Validation {
     let offset = 0;
     let count = 0;
     while (offset < len(text)) {
@@ -71,12 +71,12 @@ func utf8_validate(text: string): Utf8Validation {
     return Utf8Validation { true, offset, count };
 }
 
-struct Utf8Encoding {
+pub struct Utf8Encoding {
     ok: bool,
     text: string
 }
 
-func utf8_encode(scalar: int): Utf8Encoding {
+pub func utf8_encode(scalar: int): Utf8Encoding {
     if (scalar < 0 || scalar > 1114111 || (scalar >= 55296 && scalar <= 57343)) {
         return Utf8Encoding { false, "" };
     }
@@ -103,4 +103,62 @@ func utf8_encode(scalar: int): Utf8Encoding {
     bytes[2] = to_u8(128 + (scalar / 64) % 64);
     bytes[3] = to_u8(128 + scalar % 64);
     return Utf8Encoding { true, string_from_bytes(bytes, 4) };
+}
+
+pub enum Utf8Code { InvalidRange, Malformed, InputTooLarge }
+pub struct Utf8Issue { code: Utf8Code, position: int }
+pub func utf8_max_transform_bytes(): int { return 1048576; }
+
+func _utf8_error(code: Utf8Code, position: int): Result<string, Utf8Issue> {
+    return Result<string, Utf8Issue>.Err(Utf8Issue { code, position });
+}
+
+// Slice by half-open Unicode scalar indices, not bytes or grapheme clusters.
+pub func utf8_slice(text: string, first: int, end: int): Result<string, Utf8Issue> {
+    if (first < 0) { return _utf8_error(Utf8Code.InvalidRange, first); }
+    if (end < first) { return _utf8_error(Utf8Code.InvalidRange, end); }
+    if (len(text) > utf8_max_transform_bytes()) {
+        return _utf8_error(Utf8Code.InputTooLarge, utf8_max_transform_bytes());
+    }
+    let i = 0;
+    let at = 0;
+    let start_byte = 0;
+    let end_byte = 0;
+    while (at < len(text)) {
+        if (i == first) { start_byte = at; }
+        if (i == end) { end_byte = at; }
+        let unit = utf8_decode_at(text, at);
+        if (unit.status != 0) { return _utf8_error(Utf8Code.Malformed, at); }
+        at += unit.width;
+        i += 1;
+    }
+    if (first > i) { return _utf8_error(Utf8Code.InvalidRange, first); }
+    if (end > i) { return _utf8_error(Utf8Code.InvalidRange, end); }
+    if (first == i) { start_byte = at; }
+    if (end == i) { end_byte = at; }
+    return Result<string, Utf8Issue>.Ok(substr(text, start_byte, end_byte - start_byte));
+}
+
+// Reverse Unicode scalar order while preserving byte order inside each scalar.
+pub func utf8_reverse_scalars(text: string): Result<string, Utf8Issue> {
+    let n = len(text);
+    if (n > utf8_max_transform_bytes()) {
+        return _utf8_error(Utf8Code.InputTooLarge, utf8_max_transform_bytes());
+    }
+    if (n == 0) { return Result<string, Utf8Issue>.Ok(""); }
+    let bytes = new u8[n];
+    let at = 0;
+    let dest = n;
+    while (at < n) {
+        let unit = utf8_decode_at(text, at);
+        if (unit.status != 0) { return _utf8_error(Utf8Code.Malformed, at); }
+        dest -= unit.width;
+        let j = 0;
+        while (j < unit.width) {
+            bytes[dest + j] = to_u8(byte_at(text, at + j));
+            j += 1;
+        }
+        at += unit.width;
+    }
+    return Result<string, Utf8Issue>.Ok(string_from_bytes(bytes, n));
 }
