@@ -1,0 +1,131 @@
+// Bounded ZIP central directory inspection; no decompression or extraction.
+pub enum ZipCode { Signature, Bounds, Limit, Unsupported, Path, Mismatch }
+pub struct ZipIssue { code: ZipCode, position: int }
+pub struct Directory { start: int, end: int, entries: int }
+pub struct Entry {
+    name: string,
+    directory: bool,
+    method: int,
+    compressed: int,
+    expanded: int,
+    crc32: u32,
+    data_start: int,
+    next: int
+}
+
+pub func archive_limit(): int { return 67108864; }
+pub func entry_limit(): int { return 4096; }
+
+func _u16(data: string, at: int): int {
+    return byte_at(data, at) + byte_at(data, at + 1) * 256;
+}
+func _u32(data: string, at: int): i64 {
+    return to_i64(_u16(data, at)) + to_i64(_u16(data, at + 2)) * to_i64(65536);
+}
+func _err(code: ZipCode, position: int): Result<Entry, ZipIssue> {
+    return Result<Entry, ZipIssue>.Err(ZipIssue { code, position });
+}
+
+pub func open_directory(data: string): Result<Directory, ZipIssue> {
+    let n = len(data);
+    if (n > archive_limit()) {
+        return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Limit, n });
+    }
+    let lower = n - 65557;
+    if (lower < 0) { lower = 0; }
+    let i = n - 22;
+    while (i >= lower) {
+        if (_u32(data, i) == to_i64(101010256) && _u16(data, i + 20) == n - i - 22) {
+            let count = _u16(data, i + 10);
+            if (_u16(data, i + 4) != 0 || _u16(data, i + 6) != 0 ||
+                _u16(data, i + 8) != count || count == 65535) {
+                return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Unsupported, i });
+            }
+            if (count > entry_limit()) {
+                return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Limit, i + 10 });
+            }
+            let size = _u32(data, i + 12);
+            let start = _u32(data, i + 16);
+            if (size + start != to_i64(i) || size < to_i64(count) * to_i64(46) ||
+                (count == 0 && size != to_i64(0))) {
+                return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Bounds, i + 12 });
+            }
+            return Result<Directory, ZipIssue>.Ok(Directory { to_int(start), i, count });
+        }
+        i -= 1;
+    }
+    return Result<Directory, ZipIssue>.Err(ZipIssue { ZipCode.Signature, n });
+}
+
+func _safe_name(name: string): bool {
+    let n = len(name);
+    if (n == 0 || byte_at(name, 0) == 47 || byte_at(name, n - 1) == 47) { return false; }
+    let i = 0;
+    let at = 0;
+    while (i <= n) {
+        if (i == n || byte_at(name, i) == 47) {
+            let size = i - at;
+            if (size == 0 || (size == 1 && byte_at(name, at) == 46) ||
+                (size == 2 && byte_at(name, at) == 46 && byte_at(name, at + 1) == 46)) { return false; }
+            at = i + 1;
+        } else {
+            let ch = byte_at(name, i);
+            if (ch < 32 || ch == 127 || ch == 58 || ch == 92) { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+pub func read_entry(data: string, directory: Directory, offset: int, max_payload: int): Result<Entry, ZipIssue> {
+    let n = len(data);
+    if (n > archive_limit() || max_payload < 0 || max_payload > archive_limit()) { return _err(ZipCode.Limit, offset); }
+    if (directory.start < 0 || directory.end < directory.start || directory.end > n ||
+        offset < directory.start || offset > directory.end || directory.end - offset < 46) {
+        return _err(ZipCode.Bounds, offset);
+    }
+    if (_u32(data, offset) != to_i64(33639248)) { return _err(ZipCode.Signature, offset); }
+    let flags = _u16(data, offset + 8);
+    let method = _u16(data, offset + 10);
+    if ((flags != 0 && flags != 2048) || (method != 0 && method != 8) || _u16(data, offset + 34) != 0) {
+        return _err(ZipCode.Unsupported, offset + 8);
+    }
+    let checksum = _u32(data, offset + 16);
+    let packed = _u32(data, offset + 20);
+    let raw = _u32(data, offset + 24);
+    if (packed > to_i64(archive_limit()) || raw > to_i64(max_payload)) { return _err(ZipCode.Limit, offset + 20); }
+    if (method == 0 && raw != packed) { return _err(ZipCode.Mismatch, offset + 20); }
+    let name_bytes = _u16(data, offset + 28);
+    let extra = _u16(data, offset + 30);
+    let comment = _u16(data, offset + 32);
+    let next = offset + 46 + name_bytes + extra + comment;
+    if (name_bytes < 1 || name_bytes > 1024 || next > directory.end) { return _err(ZipCode.Bounds, offset + 28); }
+    let file_name = substr(data, offset + 46, name_bytes);
+    let is_dir = byte_at(file_name, name_bytes - 1) == 47;
+    let name = file_name;
+    if (is_dir) { name = substr(name, 0, name_bytes - 1); }
+    if (!_safe_name(name)) { return _err(ZipCode.Path, offset + 46); }
+    if (byte_at(data, offset + 5) == 3) {
+        let unix_type = _u16(data, offset + 40) / 4096;
+        if (unix_type != 0 && unix_type != 4 && unix_type != 8) {
+            return _err(ZipCode.Unsupported, offset + 40);
+        }
+        if ((unix_type == 4 && !is_dir) || (unix_type == 8 && is_dir)) { return _err(ZipCode.Mismatch, offset + 40); }
+    }
+    if (is_dir && raw != to_i64(0)) { return _err(ZipCode.Mismatch, offset + 24); }
+    let local = _u32(data, offset + 42);
+    if (local + to_i64(30) > to_i64(directory.start)) { return _err(ZipCode.Bounds, offset + 42); }
+    let header = to_int(local);
+    if (_u32(data, header) != to_i64(67324752)) { return _err(ZipCode.Signature, header); }
+    if (_u16(data, header + 6) != flags || _u16(data, header + 8) != method ||
+        _u32(data, header + 14) != checksum || _u32(data, header + 18) != packed ||
+        _u32(data, header + 22) != raw || _u16(data, header + 26) != name_bytes) {
+        return _err(ZipCode.Mismatch, header);
+    }
+    let start = header + 30 + name_bytes + _u16(data, header + 28);
+    if (start > directory.start || to_int(packed) > directory.start - start) { return _err(ZipCode.Bounds, header); }
+    if (substr(data, header + 30, name_bytes) != file_name) { return _err(ZipCode.Mismatch, header + 30); }
+    return Result<Entry, ZipIssue>.Ok(Entry {
+        name, is_dir, method, to_int(packed), to_int(raw), to_u32(checksum), start, next
+    });
+}
