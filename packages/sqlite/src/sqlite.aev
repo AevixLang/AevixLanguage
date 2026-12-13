@@ -56,7 +56,12 @@ pub func open_file(path: string, mode: OpenMode): Result<Database, Error> {
     return _open(3, path);
 }
 pub func close(db: Database): Result<bool, Error> { return _unit(sqlite_call_raw(1, db.token, 0, to_i64(0), "")); }
-pub func close_on_exit(db: Database) { close(db); }
+pub func close_on_exit(db: Database) {
+    match (close(db)) {
+        case Result.Ok(closed): {}
+        case Result.Err(problem): {}
+    }
+}
 func _tx(db: Database, operation: int): Result<bool, Error> {
     return _unit(sqlite_call_raw(2, db.token, operation, to_i64(0), ""));
 }
@@ -98,4 +103,9 @@ pub func column_text(statement: Statement, column: int): TextColumn {
 pub func finalize(statement: Statement): Result<bool, Error> {
     return _unit(sqlite_call_raw(9, statement.token, 0, to_i64(0), ""));
 }
-pub func finalize_on_exit(statement: Statement) { finalize(statement); }
+pub func finalize_on_exit(statement: Statement) {
+    match (finalize(statement)) {
+        case Result.Ok(closed): {}
+        case Result.Err(problem): {}
+    }
+}

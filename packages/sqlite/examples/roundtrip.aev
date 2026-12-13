@@ -27,12 +27,13 @@ func check_row(db: sql.Database): Result<bool, sql.Error> {
         case sql.Step.Failed(problem): { return Result<bool, sql.Error>.Err(problem); }
         case sql.Step.Done: { return Result<bool, sql.Error>.Err(sql.Error.State); }
     }
+    let minimum: i64 = -9223372036854775808;
     let id_ok = false;
     let memo_ok = false;
     let null_ok = false;
     let empty_ok = false;
     match (sql.column_i64(stmt, 0)) {
-        case sql.IntColumn.Value(n): { id_ok = n == -9223372036854775808; }
+        case sql.IntColumn.Value(n): { id_ok = n == minimum; }
         case sql.IntColumn.Null: {}
         case sql.IntColumn.Failed(problem): { return Result<bool, sql.Error>.Err(problem); }
     }
@@ -68,7 +69,8 @@ func run(path: string): Result<bool, sql.Error> {
     let payload: u8[] = [to_u8(65), to_u8(0), to_u8(240), to_u8(159), to_u8(148), to_u8(169)];
     let memo = string_from_bytes(payload, 6);
     sql.begin(db)?;
-    insert(db, -9223372036854775808, memo)?;
+    let minimum: i64 = -9223372036854775808;
+    insert(db, minimum, memo)?;
     sql.commit(db)?;
     sql.begin(db)?;
     insert(db, to_i64(8), "rollback")?;
