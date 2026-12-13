@@ -58,7 +58,8 @@ bool hot_bounds_read(const Expr* expr) {
     return false;
 }
 
-unsigned hot_bounds_limit(const For& loop) {
+unsigned hot_bounds_limit(const For& loop, bool& counted) {
+    counted = false;
     if (!loop.init || loop.init->kind != Stmt::Kind::Let || !loop.body
         || !loop.step || loop.step->kind != Stmt::Kind::Assign || !loop.step->assign_stmt) return 0;
     const auto& init = loop.init->let;
@@ -77,6 +78,7 @@ unsigned hot_bounds_limit(const For& loop) {
     const auto* one = dynamic_cast<const Number*>(step.value.get());
     if (!target || target->name != init.name || step.op != "+=" || !one || one->value != 1) return 0;
 
+    counted = true;
     for (const auto& stmt : loop.body->body) {
         // Only straight-line assignments. No calls, shadowing, control flow,
         // defers, or lvalues that can alias the fresh scalar counter slot.
@@ -3936,10 +3938,19 @@ llvm::Value* CodeGenerator::let_slot(llvm::Type* ty, const llvm::Twine& name) {
     return hot_alloca(ty, nullptr, name);
 }
 
-void CodeGenerator::attach_hot_loop_metadata(llvm::Instruction* br, bool force) {
+void CodeGenerator::attach_hot_loop_metadata(llvm::Instruction* br, bool force,
+                                              LoopHintFallback fallback) {
     if (!br) return;
     if (!force && hot_depth_ == 0) {
-        if (sos_report_) ++sos_summary_.loop_hints_withheld;
+        if (sos_report_) {
+            ++sos_summary_.loop_hints_withheld;
+            switch (fallback) {
+                case LoopHintFallback::OtherLoop: ++sos_summary_.loop_hint_other_loop; break;
+                case LoopHintFallback::CountUnproven: ++sos_summary_.loop_hint_count_unproven; break;
+                case LoopHintFallback::BodyUnproven: ++sos_summary_.loop_hint_body_unproven; break;
+                case LoopHintFallback::ShortTrip: ++sos_summary_.loop_hint_short_trip; break;
+            }
+        }
         return;
     }
     // Build !llvm.loop metadata that enables vectorization and unrolling.
@@ -4715,7 +4726,8 @@ void CodeGenerator::generate_for(const For& f) {
     // For ordinary loops request LLVM hints only for the conservative counted
     // scalar shape we know how to inspect. Calls, runtime bounds, for-in and
     // while loops leave the cost model alone unless the user wrote hot.
-    const auto limit = sos_mode_ ? hot_bounds_limit(f) : 0;
+    bool counted = false;
+    const auto limit = sos_mode_ ? hot_bounds_limit(f, counted) : 0;
     if (sos_mode_ && hot_depth_ > 0) {
         bool proven = false;
         if (limit) {
@@ -4738,7 +4750,9 @@ void CodeGenerator::generate_for(const For& f) {
     if (f.step) generate_stmt(f.step);
     if (!block_has_terminator(builder->GetInsertBlock())) {
         auto* br = builder->CreateBr(cond_block);
-        attach_hot_loop_metadata(br, limit >= 4);
+        const auto fallback = limit ? LoopHintFallback::ShortTrip :
+            (counted ? LoopHintFallback::BodyUnproven : LoopHintFallback::CountUnproven);
+        attach_hot_loop_metadata(br, limit >= 4, fallback);
     }
 
     func->insert(func->end(), merge_block);
@@ -5103,6 +5117,10 @@ void CodeGenerator::print_sos_report() const {
               << ",\"epoch_scratch_frame_budget\":" << s.scratch_budget
               << ",\"context_dynamic_selector\":" << s.context_dynamic
               << ",\"context_variant_budget\":" << s.context_budget
+              << "},\"loop_hint_reasons\":{\"other_loop\":" << s.loop_hint_other_loop
+              << ",\"count_unproven\":" << s.loop_hint_count_unproven
+              << ",\"body_unproven\":" << s.loop_hint_body_unproven
+              << ",\"short_trip\":" << s.loop_hint_short_trip
               << "}}\n";
 }
 

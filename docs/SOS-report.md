@@ -26,6 +26,12 @@ success marker. Partial and debug builds do not accept this option.
   are conservative decisions, not compiler errors or a list of all missed
   opportunities.
 
+- `loop_hint_reasons` splits `fallbacks.loop_hints_unproven` into one reason
+  per skipped automatic hint: `other_loop` (while or for-in), `count_unproven`
+  (counter shape or constant bound not proven), `body_unproven` (the shape
+  passed but the body did not), or `short_trip` (a proven trip count below
+  four). An explicit `hot` loop is not counted as a skipped automatic hint.
+
 The report counts compiler decisions, not runtime executions or final machine
 instructions. LLVM may already eliminate the same work without SOS or may
 optimize further. Compare both optimized IR and repeated end-to-end runs

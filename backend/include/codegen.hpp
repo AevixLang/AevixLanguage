@@ -61,10 +61,15 @@ private:
     int hot_depth_ = 0;
     bool sos_mode_ = false;
     bool sos_report_ = false;
+    enum class LoopHintFallback { OtherLoop, CountUnproven, BodyUnproven, ShortTrip };
     struct SosSummary {
         unsigned hot_bounds_elided = 0;
         unsigned loop_hints_injected = 0;
         unsigned loop_hints_withheld = 0;
+        unsigned loop_hint_other_loop = 0;
+        unsigned loop_hint_count_unproven = 0;
+        unsigned loop_hint_body_unproven = 0;
+        unsigned loop_hint_short_trip = 0;
         unsigned hot_loop_not_proven = 0;
         unsigned scratch_sites = 0;
         unsigned scratch_bytes = 0;
@@ -390,7 +395,8 @@ public:
     bool block_has_terminator(llvm::BasicBlock* bb);
     // Attach loop optimization metadata (vectorize, unroll) to a back-edge
     // branch when inside a hot region.
-    void attach_hot_loop_metadata(llvm::Instruction* br, bool force=false);
+    void attach_hot_loop_metadata(llvm::Instruction* br, bool force,
+        LoopHintFallback fallback = LoopHintFallback::OtherLoop);
     // Emit @llvm.prefetch(ptr, 0, 3, 1) to bring data into L1 cache. Only in
     // hot straight-line code: a prefetch inside a loop body is a call, and any
     // call blocks vectorization of that loop.
