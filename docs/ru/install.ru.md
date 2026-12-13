@@ -2,7 +2,7 @@
 
 [English](../install.md) · [Версионные справочники](../language/README.ru.md)
 
-Команда ниже устанавливает [Aevix 0.19.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.0). Версия
+Команда ниже устанавливает [Aevix 0.19.1](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.1). Версия
 [0.18.0](../install.md#aevix-0180-signed-component-installation) доступна отдельно.
 Для сборки исходников см. [руководство](../../README.md#getting-started).
 
@@ -14,7 +14,7 @@
 ```sh
 (
   set -eu
-  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.19.0
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.19.1
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"

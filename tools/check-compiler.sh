@@ -25,7 +25,8 @@ test -x aevix-pm
 frontend_checks="$report_dir/native-frontend"
 runtime_checks="$report_dir/native-runtime"
 cmake -S frontend/cpp -B "$frontend_checks" -DCMAKE_BUILD_TYPE=Debug -DAEVIX_FRONTEND_TESTS=ON
-cmake --build "$frontend_checks" --config Debug --target aevix-frontend-source-spans-test aevix-frontend-formatter-test
+# Build every registered frontend test instead of maintaining a second target list.
+cmake --build "$frontend_checks" --config Debug
 (cd "$frontend_checks" && ctest -C Debug --output-on-failure --no-tests=error)
 cmake -S backend -B "$runtime_checks" -DCMAKE_BUILD_TYPE=Debug -DAEVIX_RUNTIME_TESTS=ON
 cmake --build "$runtime_checks" --config Debug --target aevix-process-runtime-test

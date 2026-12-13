@@ -4,8 +4,8 @@
 
 **Aevix** is a high-performance systems programming language designed to deliver C/C++-level speed with stronger safety guarantees.
 
-The latest published release is [Aevix 0.19.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.0). See the [changelog](CHANGELOG.md).
-[Language reference](docs/language/0.19.0/README.md) · [Migration from 0.18](docs/language/0.19.0/CHANGES.md).
+The latest published release is [Aevix 0.19.1](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.1). See the [changelog](CHANGELOG.md).
+[Language reference](docs/language/0.19.1/README.md) · [Changes from 0.19.0](docs/language/0.19.1/CHANGES.md).
 
 ## Philosophy
 
@@ -92,12 +92,12 @@ main.aev ──► [frontend: C++] ──► ast.json (schema v9)
 
 ## Install and build with Aevix
 
-[Aevix 0.19.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.0) supports macOS ARM64 and Ubuntu 24.04 x86-64. The command checks the launcher checksum before running it; the launcher then verifies signed components. It reuses a compatible LLVM component when possible.
+[Aevix 0.19.1](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.1) supports macOS ARM64 and Ubuntu 24.04 x86-64. The command checks the launcher checksum before running it; the launcher then verifies signed components. It reuses a compatible LLVM component when possible.
 
 ```sh
 (
   set -eu
-  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.19.0
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.19.1
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"

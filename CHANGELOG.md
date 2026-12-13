@@ -4,6 +4,13 @@ All notable changes to Aevix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) principles and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.1] — 2026-12-13
+
+### Fixed
+
+- CI builds all registered native frontend tests on macOS and Linux.
+- SQLite packaging checks run with Python’s standard-library unittest, without pytest.
+
 ## [0.19.0] — 2026-12-13
 
 ### Added

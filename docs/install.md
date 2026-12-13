@@ -4,14 +4,14 @@ macOS ARM64 and Ubuntu 24.04 x86-64 packages are available. macOS still needs an
 
 [Русский](ru/install.ru.md) · [Versioned references](language/README.md)
 
-## Aevix 0.19.0: signed component installation
+## Aevix 0.19.1: signed component installation
 
-Run this command to install [Aevix 0.19.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.0). It verifies the launcher's checksum before running it.
+Run this command to install [Aevix 0.19.1](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.1). It verifies the launcher's checksum before running it.
 
 ```sh
 (
   set -eu
-  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.19.0
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.19.1
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"
@@ -32,8 +32,8 @@ Run this command to install [Aevix 0.19.0](https://github.com/AevixLang/AevixLan
 A personal install uses `~/.local`. Change `--user` to `--system` to install
 for all users. Run `aevix --version` and `aevix doctor` after installation.
 The signed component plan reuses a compatible LLVM installation if present.
-For offline use download the complete `aevix-0.19.0-darwin-arm64.tar.gz`
-or `aevix-0.19.0-linux-amd64.tar.gz`, the target's native installer, and
+For offline use download the complete `aevix-0.19.1-darwin-arm64.tar.gz`
+or `aevix-0.19.1-linux-amd64.tar.gz`, the target's native installer, and
 its matching signed metadata from the same release. The earlier 0.17 command
 is preserved below.
 

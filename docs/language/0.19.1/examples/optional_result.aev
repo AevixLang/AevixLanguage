@@ -1,0 +1,22 @@
+enum Problem { Invalid }
+
+func keep<T>(value: T): T { return value; }
+
+func load(n: int): Result<Option<int>,Problem> {
+    if (n < 0) { return Result<Option<int>,Problem>.Err(Problem.Invalid); }
+    if (n == 0) { return Result<Option<int>,Problem>.Ok(Option<int>.None); }
+    return Result<Option<int>,Problem>.Ok(Option<int>.Some(keep(n)));
+}
+
+func show(n: int) {
+    match (load(n)) {
+        case Result.Ok(item): {
+            print match (item) { case Option.Some(value) => value, case Option.None => 0 };
+        }
+        case Result.Err(problem): { print "invalid"; }
+    }
+}
+
+show(42);
+show(0);
+show(-1);

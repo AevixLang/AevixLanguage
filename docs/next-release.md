@@ -1,10 +1,6 @@
-# Aevix 0.19.0 release scope
+# Aevix 0.19.1 release scope
 
-- [Changelog](../CHANGELOG.md) · [Reference](language/0.19.0/README.md) · [Migration from 0.18](language/0.19.0/CHANGES.md)
-- [Список изменений](ru/CHANGELOG.ru.md) · [Справочник](language/0.19.0/README.ru.md)
-- [Native SQLite provider](sqlite-provider-build.md) · [Installation](install.md)
+CI and packaging test repairs only. No language or runtime changes.
 
-This release keeps LLVM as the default. It includes bounded timed waits and
-cooperative cancellation, not general-purpose async/await. The external
-SQLite driver is not part of the standard library. The loopback HTTP example
-demonstrates bounded independent clients, not a production HTTP server.
+- [Changelog](../CHANGELOG.md) · [Reference](language/0.19.1/README.md) · [Changes from 0.19.0](language/0.19.1/CHANGES.md)
+- [Список изменений](ru/CHANGELOG.ru.md) · [Справочник](language/0.19.1/README.ru.md)
