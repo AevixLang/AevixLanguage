@@ -6,8 +6,8 @@ func equal_order(left: OrderId, right: OrderId): bool { return left.value == rig
 
 func zero_for_order(): Result<Option<int>, maps.MapError> {
     let orders = maps.new_map<OrderId,int>();
-    maps.map_put<OrderId,int>(ref orders, OrderId { 12 }, 0)?;
-    return maps.map_get<OrderId,int>(orders, OrderId { 12 });
+    maps.map_put(ref orders, OrderId { 12 }, 0)?;
+    return maps.map_get(orders, OrderId { 12 });
 }
 
 match (zero_for_order()) {

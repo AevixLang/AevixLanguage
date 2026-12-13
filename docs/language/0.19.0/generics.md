@@ -75,5 +75,8 @@ Import `std:hash_map` separately. A `Map<K,V>` stores typed keys and values;
 return a typed error for wrong-epoch use or invalid storage, and a write may
 also hit the capacity limit. The table starts at 16 slots and can grow to
 1,048,576 at a 75 percent load boundary. Copying the descriptor does not
-make another table. Use explicit `<K,V>` on calls accepting `Map<K,V>`:
-inference does not examine a nominal record's nested type arguments.
+make another table. Calls such as `map_get(orders, key)` infer `K` and `V`
+from a known `Map<K,V>` argument. This works only for matching nominal
+records with exactly matching fixed arguments; another record with the same
+fields, missing argument types, or conflicting evidence cannot be substituted.
+Use explicit `<K,V>` when there is not enough argument information.
