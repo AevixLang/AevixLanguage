@@ -112,7 +112,8 @@ func compare(n: int): int {
     for (let c: int = 0; c < 5; c += 1) { count += identity(c); }
     for (let d: int = 0; d < 4; d += 1) { count += d; }
     while (count < 21) { count += 1; }
-    for item in 0..<2 { count += item; }
+    let items: int[2] = [0, 1];
+    for item in items { count += item; }
     return count;
 }
 print compare(2);
