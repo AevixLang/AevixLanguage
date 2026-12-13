@@ -66,7 +66,7 @@ def test_source_debug_describes_nested_record_layout(tmp_path):
         "struct Metrics { bytes: i64, valid: bool }\n"
         "struct Packet { channel: int, values: Metrics }\n"
         "func inspect(code: int): int {\n"
-        "    let data = Packet { code, Metrics { 4096, true } };\n"
+        "    let data = Packet { code, Metrics { to_i64(4096), true } };\n"
         "    return data.channel;\n"
         "}\n"
         "print inspect(7);\n",
