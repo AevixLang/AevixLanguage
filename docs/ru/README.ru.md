@@ -5,8 +5,7 @@
 **Aevix** — высокопроизводительный язык системного программирования, созданный для обеспечения скорости уровня C/C++ с более строгими гарантиями безопасности.
 
 Последняя опубликованная версия: [Aevix 0.18.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0). См. [список изменений](CHANGELOG.ru.md).
-[Релиз v0.17.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.17.0) и его [справочник](../language/0.17.0/README.ru.md)
-остаются доступны.
+Aevix 0.19.0 в разработке. См. [черновик справочника](../language/0.19.0/README.ru.md) и [изменения после 0.18](../language/0.19.0/CHANGES.ru.md).
 
 ## Философия
 

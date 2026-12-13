@@ -1,0 +1,17 @@
+import "std:hash_map" as maps;
+
+pub struct OrderId implements MapKey(hash_order, equal_order) { value: int }
+func hash_order(id: OrderId): i64 { return to_i64(id.value); }
+func equal_order(left: OrderId, right: OrderId): bool { return left.value == right.value; }
+
+func zero_for_order(): Result<Option<int>, maps.MapError> {
+    let orders = maps.new_map<OrderId,int>();
+    maps.map_put<OrderId,int>(ref orders, OrderId { 12 }, 0)?;
+    return maps.map_get<OrderId,int>(orders, OrderId { 12 });
+}
+
+match (zero_for_order()) {
+    case Result.Ok(Option.Some(amount)): { print amount; }
+    case Result.Ok(Option.None): { print "missing"; }
+    case Result.Err(problem): { print problem; }
+}

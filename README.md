@@ -5,8 +5,7 @@
 **Aevix** is a high-performance systems programming language designed to deliver C/C++-level speed with stronger safety guarantees.
 
 The latest published release is [Aevix 0.18.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0). See the [changelog](CHANGELOG.md).
-The [v0.17.0 release](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.17.0) and its [reference](docs/language/0.17.0/README.md)
-remain available independently.
+Aevix 0.19.0 is in development. See the [draft reference](docs/language/0.19.0/README.md) and [migration from 0.18](docs/language/0.19.0/CHANGES.md).
 
 ## Philosophy
 
