@@ -33,10 +33,9 @@ whether the peer will send more bytes.
 This is a parser, not a persistent socket reader or proxy. The original
 `parse_request_head`, `read_request` and `write_response` keep their
 existing behavior; the response writer still sends `Connection: close`.
-A reusable TCP session needs a bounded owner buffer, compaction/retention
-across receives, explicit idle/body/request limits, and a response writer
-that closes on failed or partial sends. TLS and multi-client scheduling
-are separate from this parser.
+A separate [bounded TCP reader](stdlib-http-tcp-reader.md) can retain and
+compact bytes across reads with explicit idle/body/request limits. A persistent
+response writer, TLS and multi-client scheduling are separate concerns.
 
 The version and close-option ordering follows the origin-server policy in
 [RFC 9112, section 9.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3).
