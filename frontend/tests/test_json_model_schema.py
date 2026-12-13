@@ -51,7 +51,7 @@ def test_json_model_schema_has_no_ast_sidecar(tmp_path):
     (b"pub struct Good { value: int }\nprint 17;\n", b"only public"),
     (b"pub struct Model { value: int, value: string }\n", b"duplicate JSON model field"),
     (b"pub struct Model { value: int }\x00", b"contains a NUL byte"),
-    (b" " * (256 * 1024 + 1), b"exceeds 256 KiB"),
+    pytest.param(b" " * (256 * 1024 + 1), b"exceeds 256 KiB", id="oversized-model"),
 ])
 def test_bad_model_emits_no_partial_schema(tmp_path, data, diagnostic):
     source = tmp_path / "bad.aev"
