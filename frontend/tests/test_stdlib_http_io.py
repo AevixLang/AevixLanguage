@@ -16,6 +16,7 @@ CLI = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / "aevix"))
 @pytest.mark.parametrize("fixture,harness", [
     ("exchange.aev", "check_http_io.py"),
     ("persistent_reader.aev", "check_persistent_reader.py"),
+    ("persistent_exchange.aev", "check_persistent_exchange.py"),
 ])
 @pytest.mark.parametrize("mode,flags", [("debug", ()), ("release", ()), ("release", ("--sos",))])
 def test_local_http_exchange(tmp_path, mode, flags, fixture, harness):

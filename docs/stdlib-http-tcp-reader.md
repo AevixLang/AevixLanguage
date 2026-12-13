@@ -33,6 +33,7 @@ A later read returns `Closed` without doing I/O.
 
 This does not change the original one-request `read_request` and
 `write_response`. The latter still sends `Connection: close`; do not use
-it for responses that advertise reuse. This reader alone is not a
-multi-client server, a persistent-response writer, or a TLS transport. See
+it for responses that advertise reuse. For paired, in-order responses use the distinct
+[persistent TCP exchange API](stdlib-http-tcp-exchange.md). This reader is
+not a multi-client server or TLS transport. See
 [request framing](stdlib-http-framing.md) for parsing without a socket.

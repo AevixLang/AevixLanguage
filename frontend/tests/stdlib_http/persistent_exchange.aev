@@ -1,0 +1,106 @@
+import "std:http" as h;
+import "std:net" as net;
+
+func closed(session: ref h.PersistentSession) {
+    match (h.read_exchange_request(ref session)) {
+        case Result.Ok(req): { print req.target; exit(10); }
+        case Result.Err(problem): { assert(problem.code == h.ReaderCode.Closed); }
+    }
+    match (h.send_exchange_response(ref session, 200, "text/plain", "forbidden", false, 1000)) {
+        case Result.Ok(sent): { print sent.bytes_sent; exit(11); }
+        case Result.Err(problem): { assert(problem.code == h.ResponseCode.Closed && problem.bytes_sent == 0); }
+    }
+}
+
+func exchanges(connection: net.Connection, scenario: string) {
+    let count = 8;
+    if (scenario == "cap") { count = 2; }
+    let session = h.borrow_exchange_tcp(h.borrow_tcp(connection.token), 8192, 3000, 3000, count);
+    match (h.send_exchange_response(ref session, 200, "text/plain", "unsolicited", false, 1000)) {
+        case Result.Ok(sent): { print sent.bytes_sent; exit(12); }
+        case Result.Err(problem): { assert(problem.code == h.ResponseCode.NoRequest && problem.bytes_sent == 0); }
+    }
+    let reading = true;
+    while (reading) {
+        epoch {
+            match (h.read_exchange_request(ref session)) {
+                case Result.Err(problem): {
+                    assert(problem.code == h.ReaderCode.End);
+                    reading = false;
+                }
+                case Result.Ok(req): {
+                    match (h.read_exchange_request(ref session)) {
+                        case Result.Ok(other): { print other.target; exit(13); }
+                        case Result.Err(problem): { assert(problem.code == h.ReaderCode.ResponsePending); }
+                    }
+                    let body = "data";
+                    let status = 200;
+                    let typ = "application/octet-stream";
+                    if (req.method == "POST") { body = req.body; }
+                    if (req.target == "/204") { status = 204; body = ""; }
+                    if (req.target == "/205") { status = 205; body = ""; }
+                    if (req.target == "/304") { status = 304; body = ""; }
+                    if (req.target == "/bad-status") { status = 101; body = ""; }
+                    if (req.target == "/bad-204") { status = 204; body = "not allowed"; }
+                    if (req.target == "/bad-type") { typ = "text/plain\r\nX-Bad: yes"; }
+                    if (req.target == "/too-large") {
+                        let bytes = new u8[h.max_body_limit() + 1];
+                        body = string_from_bytes(bytes, len(bytes));
+                    }
+                    if (scenario == "reset") {
+                        assert(stdout_put("responding\n"));
+                        assert(input() == "go");
+                        // Await an independently observed reset before calling the writer.
+                        match (net.receive(connection, 1, 2000)) {
+                            case net.ReceiveOutcome.Data(bytes): { print bytes; exit(14); }
+                            case net.ReceiveOutcome.End: {}
+                            case net.ReceiveOutcome.Failed(kind): { assert(kind != net.NetError.TimedOut); }
+                        }
+                    }
+                    let denied = req.target == "/bad-status" || req.target == "/bad-204" ||
+                        req.target == "/bad-type" || req.target == "/too-large" || req.method == "CONNECT";
+                    let force = req.target == "/force";
+                    match (h.send_exchange_response(ref session, status, typ, body, force, 1000)) {
+                        case Result.Ok(done): {
+                            assert(!denied && scenario != "reset" && done.bytes_sent > 0);
+                            assert(done.can_continue == (req.can_continue && !force));
+                            if (!done.can_continue) { reading = false; }
+                        }
+                        case Result.Err(problem): {
+                            if (scenario == "reset") {
+                                assert(problem.code == h.ResponseCode.Io && problem.bytes_sent == 0);
+                                print "reset";
+                            } else {
+                                assert(denied && problem.code == h.ResponseCode.InvalidArgument && problem.bytes_sent == 0);
+                                print "rejected";
+                            }
+                            reading = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    closed(ref session);
+}
+
+func run() {
+    match (net.listen_loopback(net.Family.IPv4, 0, 2)) {
+        case Result.Ok(listener): {
+            defer net.close_listener_on_exit(listener);
+            match (net.local_port(listener)) {
+                case Result.Ok(port): { print port; assert(stdout_put("ready\n")); }
+                case Result.Err(problem): { exit(3); }
+            }
+            match (net.accept(listener, 3000)) {
+                case Result.Ok(connection): {
+                    defer net.close_connection_on_exit(connection);
+                    exchanges(connection, arg(0));
+                }
+                case Result.Err(problem): { exit(4); }
+            }
+        }
+        case Result.Err(problem): { exit(2); }
+    }
+}
+run();
