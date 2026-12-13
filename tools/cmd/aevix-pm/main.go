@@ -147,7 +147,9 @@ func findProjectRoot() (string, error) {
 	}
 	for {
 		if fileExists(filepath.Join(d, manifestName)) || fileExists(filepath.Join(d, lockName)) {
-			return d, nil
+			// The compiler resolves the lock from the physical source path.
+			// Match that base even when Getwd trusts a symlinked PWD.
+			return filepath.EvalSymlinks(d)
 		}
 		parent := filepath.Dir(d)
 		if parent == d {
