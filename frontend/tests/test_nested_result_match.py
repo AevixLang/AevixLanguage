@@ -53,7 +53,7 @@ pub func display<T>(value: Result<Option<T>, Problem>) {
 import "./provider.aev" as samples;
 // import "./not_an_import.aev" as Option;
 let harmless = "import 'other' as Result;";
-func input(mode: int): Result<Option<samples.Entry>, samples.Problem> {
+func pick_reading(mode: int): Result<Option<samples.Entry>, samples.Problem> {
     print "selector";
     if (mode == 0) {
         let entry = samples.Entry { 42 };
@@ -69,7 +69,7 @@ func observed(mark: string, value: int): int {
     return value;
 }
 func expression(mode: int): int {
-    return match (input(mode)) {
+    return match (pick_reading(mode)) {
         case Result.Err(_) => observed("err", -2),
         case Result.Ok(Option.Some(entry)) => observed("some", entry.code),
         case Result.Ok(Option.None) => observed("none", 0)
@@ -78,9 +78,9 @@ func expression(mode: int): int {
 print expression(0);
 print expression(1);
 print expression(2);
-print samples.describe(input(0));
-print samples.describe(input(1));
-print samples.describe(input(2));
+print samples.describe(pick_reading(0));
+print samples.describe(pick_reading(1));
+print samples.describe(pick_reading(2));
 samples.display<int>(Result<Option<int>, samples.Problem>.Ok(Option<int>.Some(73)));
 samples.display<string>(Result<Option<string>, samples.Problem>.Ok(Option<string>.Some("typed")));
 """)
