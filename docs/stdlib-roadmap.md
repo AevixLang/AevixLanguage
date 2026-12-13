@@ -25,8 +25,9 @@ Match the common use cases, not language-specific types and abstractions.
 | CLI and diagnostics | Extend arguments, terminal and structured logging; test helpers, reproducible fixtures, basic timing/benchmark support. |
 | Explicit dependency fetch | `aevix build --fetch` may install the existing locked dependencies and then build. No lock regeneration, network added to plain builds, or unrequested dependency upgrades. |
 
-The initial code slice is the in-memory CSV codec; the streaming reader and
-writer are separate acceptance work. Keep platform-specific APIs behind checked
+The in-memory codec and bounded streaming CSV reader/writer are implemented in
+the candidate. See the [versioned module index](language/0.18.0/stdlib.md) for
+implemented coverage; this checklist also includes work not committed to 0.18. Keep platform-specific APIs behind checked
 interfaces when feasible. No GUI, database drivers, protocol families such as
 mail, or language-specific reflection/template facilities are implied by this
 baseline. These do not all belong in the default toolchain.

@@ -4,6 +4,10 @@
 
 **Aevix** is a high-performance systems programming language designed to deliver C/C++-level speed with stronger safety guarantees.
 
+The latest published release is [Aevix 0.18.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0). See the [changelog](CHANGELOG.md).
+The [v0.17.0 release](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.17.0) and its [reference](docs/language/0.17.0/README.md)
+remain available independently.
+
 ## Philosophy
 
 Aevix aims to push beyond existing languages by combining:
@@ -21,7 +25,7 @@ Aevix aims to push beyond existing languages by combining:
 - **Arrays & slices** — fixed-size arrays (by value) and open slices (arena-allocated)
 - **String builtins** — split, join, trim, upper, lower, contains, replace, startswith, endswith, char_at, str_hash
 - **Language ergonomics** — f-string interpolation (`f"x={x}"`), `%` remainder, `match` statement and expression with exhaustive enum checking
-- **Standard library** — `std:text`, `std:io`, `std:math`, `std:collections` (slice helpers, hash maps/sets) shipped with the toolchain via `import "std:";`
+- **Standard library** — ships with the toolchain. The convenience import `std:` loads text, IO, math and collections; import other modules by name. See the [versioned library overview](docs/language/README.md).
 - **Hot regions** — `hot { }` marks a critical path: `hot` function attribute,
   loop vectorize/unroll metadata, cache-line aligned locals, allocation
   prefetch (`epoch` is rejected inside)
@@ -89,15 +93,32 @@ main.aev ──► [frontend: C++] ──► ast.json (schema v9)
 
 ## Install and build with Aevix
 
-Install the published Aevix 0.15.0 toolchain, including LLVM and Clang, on macOS ARM64 or Ubuntu 24.04 x86-64. The command verifies the launcher before running it and installs without sudo:
+[Aevix 0.18.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0) supports macOS ARM64 and Ubuntu 24.04 x86-64. The command checks the launcher checksum before running it; the launcher then verifies signed components. It reuses a compatible LLVM component when possible.
 
 ```sh
-(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/AevixLang/AevixLanguage/releases/download/v0.15.0/install-aevix.sh -o "$f"; if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$f"); else sum=$(shasum -a 256 "$f"); fi; test "${sum%% *}" = a348520fca5cd43a293f07ef515e522b34e5e4868d3f9eb2bbfcaa671444cb6b || { echo 'Aevix installer checksum mismatch' >&2; exit 1; }; sh "$f" --user)
+(
+  set -eu
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.18.0
+  temp=$(mktemp -d)
+  trap 'rm -rf "$temp"' EXIT
+  curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"
+  curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh.sha256" -o "$temp/sha256"
+  read -r expected name < "$temp/sha256"
+  test "$name" = install-aevix.sh
+  printf '%s\n' "$expected" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$temp/install.sh")
+  else
+    actual=$(shasum -a 256 "$temp/install.sh")
+  fi
+  test "${actual%% *}" = "$expected" || { echo 'Aevix installer checksum mismatch' >&2; exit 1; }
+  sh "$temp/install.sh" --user
+)
 ```
 
 Add `~/.local/bin` to PATH if needed, then run `aevix --version` and `aevix doctor`. The bundle does not replace your OS SDK or system linker. See [installation options](docs/install.md) and [distribution details](docs/distribution.md).
 
-- [Toolchain versioning roadmap](docs/toolchain-versioning.md) distinguishes planned features from what is available today.
+- [Toolchain versioning](docs/toolchain-versioning.md) covers exact versions, project pins, updates and rollback.
 - [Project commands](docs/project-cli.md) cover creating a project, choosing a build profile, and checking code.
 - [Locked and offline packages](docs/packages-locked.md) describe how to reproduce an installation without changing its lock.
 - [Aevix Join](examples/aevix-join/README.md) streams large TSV tables into an atomic output file.

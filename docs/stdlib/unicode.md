@@ -2,7 +2,11 @@
 
 [Русский](unicode.ru.md)
 
-**Recommendation:** use [utf8proc 2.11.3](https://github.com/JuliaStrings/utf8proc/releases/tag/v2.11.3), Unicode 17.0.0, as a selectively linked static provider for `std:unicode`. This solves normalization and default full case folding without writing Unicode tables or fetching data at program runtime. The local ICU 79.1 data archive alone is about 32 MiB; ICU is valuable for localization, collation, segmentation and broader internationalization, but a full system ICU dependency is unnecessary here. If Aevix later bundles ICU, do not switch providers unless byte-exact conformance and version behavior are verified.
+The candidate uses [utf8proc 2.11.3](https://github.com/JuliaStrings/utf8proc/releases/tag/v2.11.3)
+with Unicode 17.0.0. A pinned static archive is linked only when generated
+code calls the Unicode ABI. The installed archive is checksum-verified; there
+is no host fallback or runtime table download. Unicode processing does not
+implicitly affect identifiers, file paths or other string APIs.
 
 ## Contract
 
