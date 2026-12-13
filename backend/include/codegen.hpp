@@ -213,7 +213,7 @@ private:
                         const std::string& source, unsigned line);
     void debug_statement(const Stmt& statement);
     llvm::DIType* debug_scalar_type(const std::string& name, llvm::Type* ty);
-    llvm::DIType* debug_record_type(const std::string& name, llvm::Type* ty);
+    llvm::DIType* debug_record_type(const std::string& name, llvm::Type* ty, unsigned depth = 0);
     void debug_variable(const std::string& name, const std::string& type_name,
                         llvm::Value* storage, unsigned parameter = 0);
     void debug_local(const std::string& name);

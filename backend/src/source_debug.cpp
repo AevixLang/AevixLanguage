@@ -78,7 +78,9 @@ llvm::DIType* CodeGenerator::debug_scalar_type(const std::string& type_name, llv
     return debug_info_->createBasicType(type_name, bits, encoding);
 }
 
-llvm::DIType* CodeGenerator::debug_record_type(const std::string& name, llvm::Type* ty) {
+llvm::DIType* CodeGenerator::debug_record_type(const std::string& name, llvm::Type* ty,
+                                               unsigned depth) {
+    if (depth >= 16) return nullptr;
     if (const auto cached = debug_record_types_.find(name); cached != debug_record_types_.end())
         return cached->second;
     const auto found = struct_decls.find(name);
@@ -90,7 +92,11 @@ llvm::DIType* CodeGenerator::debug_record_type(const std::string& name, llvm::Ty
 
     std::vector<llvm::DIType*> member_types;
     for (unsigned i = 0; i < shape->getNumElements(); ++i) {
-        auto* member = debug_scalar_type(found->second->fields[i].var_type, shape->getElementType(i));
+        const auto& member_name = found->second->fields[i].var_type;
+        auto* member_shape = shape->getElementType(i);
+        auto* member = debug_scalar_type(member_name, member_shape);
+        if (!member && member_shape->isStructTy())
+            member = debug_record_type(member_name, member_shape, depth + 1);
         if (!member) return nullptr; // Do not conceal unsupported fields.
         member_types.push_back(member);
     }

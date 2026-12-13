@@ -56,3 +56,35 @@ def test_source_debug_includes_imported_file_and_is_opt_in(tmp_path):
     assert missing.returncode != 0
     assert b"requires a frontend source map" in missing.stderr
     assert missing.stdout == b""
+
+
+def test_source_debug_describes_nested_record_layout(tmp_path):
+    frontend = os.environ.get("AEVIX_TEST_DEBUG_FRONTEND", NATIVE_FRONTEND)
+    backend = os.environ.get("AEVIX_TEST_DEBUG_BACKEND", BACKEND_BIN)
+    source = tmp_path / "nested.aev"
+    source.write_text(
+        "struct Metrics { bytes: i64, valid: bool }\n"
+        "struct Packet { channel: int, values: Metrics }\n"
+        "func inspect(code: int): int {\n"
+        "    let data = Packet { code, Metrics { 4096, true } };\n"
+        "    return data.channel;\n"
+        "}\n"
+        "print inspect(7);\n",
+        encoding="utf-8",
+    )
+    ast = tmp_path / "nested.json"
+    subprocess.run([frontend, str(source), "-o", str(ast)], cwd=tmp_path, check=True)
+    env = dict(os.environ)
+    env.pop("AEVIX_SOS", None)
+    ir = subprocess.run(
+        [backend, str(ast), str(source), "--source-debug"],
+        cwd=tmp_path, check=True, capture_output=True, env=env,
+    ).stdout
+    assert b'DILocalVariable(name: "data"' in ir
+    assert b'DICompositeType(tag: DW_TAG_structure_type, name: "Metrics"' in ir
+    assert b'DICompositeType(tag: DW_TAG_structure_type, name: "Packet"' in ir
+    member = next(line for line in ir.splitlines() if b'DW_TAG_member, name: "values"' in line)
+    assert b"size: 128" in member and b"offset: 64" in member
+    assert b'DIDerivedType(tag: DW_TAG_member, name: "bytes"' in ir
+    assert b'DIDerivedType(tag: DW_TAG_member, name: "valid"' in ir
+    subprocess.run([OPT, "-passes=verify", "-disable-output", "-"], input=ir, check=True, env=env)
