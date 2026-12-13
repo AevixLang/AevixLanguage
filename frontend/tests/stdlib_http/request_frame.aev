@@ -1,0 +1,111 @@
+import "std:http" as h;
+import "std:text" as tx;
+
+func fail(input: string, start: int, limit: int, eof: bool, code: h.FrameCode, head: h.HeadCode, at: int) {
+    match (h.parse_request_frame(input, start, limit, eof)) {
+        case Result.Ok(frame): { print frame.target; exit(1); }
+        case Result.Err(problem): {
+            assert(problem.code == code && problem.head_code == head);
+            if (at >= 0) { assert(problem.position == at); }
+        }
+    }
+}
+
+func policy(input: string, expected_http11: bool, reusable: bool) {
+    match (h.parse_request_frame(input, 0, 0, false)) {
+        case Result.Ok(frame): {
+            assert(frame.http11 == expected_http11 && frame.keep_alive == reusable);
+            assert(frame.body_start == len(input) && frame.next_offset == len(input) && frame.body_bytes == 0);
+        }
+        case Result.Err(problem): { print problem.code, problem.position; exit(2); }
+    }
+}
+
+let base = "GET / HTTP/1.1\r\nHost: loop.test\r\n";
+policy(base + "\r\n", true, true);
+policy(base + "Connection: Keep-alive,\tX-Flag\r\n\r\n", true, true);
+policy(base + "cOnNeCtIoN: x-close, cLoSe\t\r\nConnection: keep-alive\r\n\r\n", true, false);
+policy(base + "Connection: not-close\r\n\r\n", true, true);
+policy("GET / HTTP/1.0\r\n\r\n", false, false);
+policy("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", false, true);
+policy("GET / HTTP/1.0\r\nConnection: keep-alive, CLOSE\r\n\r\n", false, false);
+fail(base + "Connection:\t\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Header, -1);
+fail(base + "Connection: keep-alive,\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Header, -1);
+fail(base + "Connection: ,keep-alive\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Header, -1);
+fail(base + "Connection: keep-alive,,close\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Header, -1);
+fail(base + "Connection: keep-alive close\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Header, -1);
+fail(base + "Connection: upgrade\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Header, -1);
+fail(base + "Connection: Content-Length\r\nContent-Length: 0\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Header, -1);
+
+let first = "POST /first HTTP/1.1\r\nHost: first.test\r\nContent-Length: 6\r\n\r\n";
+let second = "GET /second?q=a HTTP/1.0\r\nConnection: close\r\n\r\n";
+let bytes = new u8[6];
+bytes[0] = to_u8(0);
+bytes[1] = to_u8(255);
+bytes[2] = to_u8(13);
+bytes[3] = to_u8(10);
+bytes[4] = to_u8(13);
+bytes[5] = to_u8(10);
+let body = string_from_bytes(bytes, 6);
+let both = first + body + second;
+let next = len(first) + 6;
+match (h.parse_request_frame(both, 0, 6, true)) {
+    case Result.Ok(frame): {
+        assert(frame.target == "/first" && frame.method == "POST" && frame.host == "first.test");
+        assert(frame.keep_alive && frame.body_start == len(first) && frame.body_bytes == 6);
+        assert(frame.next_offset == next && substr(both, frame.body_start, frame.body_bytes) == body);
+        match (h.parse_request_frame(both, frame.next_offset, 0, true)) {
+            case Result.Ok(following): {
+                assert(following.target == "/second?q=a" && following.host == "");
+                assert(!following.keep_alive && !following.http11 && following.body_bytes == 0);
+                assert(following.body_start == len(both) && following.next_offset == len(both));
+            }
+            case Result.Err(problem): { print problem.code, problem.position; exit(3); }
+        }
+    }
+    case Result.Err(problem): { print problem.code, problem.position; exit(4); }
+}
+
+let cut = 0;
+while (cut < next) {
+    epoch {
+        fail(substr(both, 0, cut), 0, 6, false, h.FrameCode.NeedMore, h.HeadCode.NeedMore, cut);
+    }
+    cut += 1;
+}
+cut += 1;
+while (cut < len(both)) {
+    epoch {
+        fail(substr(both, 0, cut), next, 0, true, h.FrameCode.Truncated, h.HeadCode.NeedMore, cut);
+    }
+    cut += 1;
+}
+
+let partial = first + substr(body, 0, 5);
+fail(partial, 0, 6, false, h.FrameCode.NeedMore, h.HeadCode.NeedMore, len(partial));
+fail(partial, 0, 6, true, h.FrameCode.Truncated, h.HeadCode.NeedMore, len(partial));
+fail(both, 0, 5, true, h.FrameCode.InvalidHead, h.HeadCode.BodyLimit, -1);
+fail(both, len(both), 0, false, h.FrameCode.NeedMore, h.HeadCode.NeedMore, len(both));
+fail(both, len(both), 0, true, h.FrameCode.End, h.HeadCode.NeedMore, len(both));
+fail(both, len(both) + 1, 0, true, h.FrameCode.InvalidArgument, h.HeadCode.NeedMore, len(both) + 1);
+fail(both, 0, -1, false, h.FrameCode.InvalidArgument, h.HeadCode.BodyLimit, 0);
+let partial_second = substr(both, 0, len(both) - 1);
+fail(partial_second, next, 0, false, h.FrameCode.NeedMore, h.HeadCode.NeedMore, len(partial_second));
+fail(partial_second, next, 0, true, h.FrameCode.Truncated, h.HeadCode.NeedMore, len(partial_second));
+fail(first + body + "GET / HTTP/1.1\r\n\r\n", next, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Host, next + 16);
+fail(base + "Content-Length: 0\r\nContent-Length: 0\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Length, -1);
+fail(base + "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.Unsupported, -1);
+fail(base + tx.repeat("X: z\r\n", 64) + "\r\n", 0, 0, false, h.FrameCode.InvalidHead, h.HeadCode.HeadLimit, -1);
+
+let long = base + "X: ";
+let exact = long + tx.repeat("z", h.head_limit() - len(long) - 4) + "\r\n\r\n";
+policy(exact, true, true);
+let capped = first + body + long + tx.repeat("z", h.head_limit());
+fail(capped, next, 0, false, h.FrameCode.InvalidHead, h.HeadCode.HeadLimit, next + h.head_limit());
+
+// Legacy head parsing continues to ignore Connection semantics.
+match (h.parse_request_head(base + "Connection: close=invalid\r\n\r\n", 0)) {
+    case Result.Ok(head): { assert(head.body_bytes == 0); }
+    case Result.Err(problem): { print problem.code; exit(5); }
+}
+print "http frames ok";

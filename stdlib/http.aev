@@ -56,9 +56,9 @@ func _line_end(input: string, start: int, available: int): int {
     return -1;
 }
 
-func _incomplete(end: int, available: int, start: int): Result<RequestHead, HeadIssue> {
+func _incomplete(end: int, available: int, start: int, at_cap: bool): Result<RequestHead, HeadIssue> {
     if (end == -2) { return _issue(HeadCode.Header, start); }
-    if (available == head_limit()) { return _issue(HeadCode.HeadLimit, available); }
+    if (at_cap) { return _issue(HeadCode.HeadLimit, available); }
     return _issue(HeadCode.NeedMore, available);
 }
 
@@ -96,15 +96,40 @@ func _valid_host(host: string): bool {
     }
 }
 
-pub func parse_request_head(input: string, body_limit: int): Result<RequestHead, HeadIssue> {
-    if (body_limit < 0 || body_limit > max_body_limit()) { return _issue(HeadCode.BodyLimit, 0); }
+struct ConnectionOptions { close: bool, keep_alive: bool }
+
+func _connection_options(input: string, begin: int, end: int, options: ref ConnectionOptions): int {
+    let v = begin;
+    while (true) {
+        while (v < end && (byte_at(input, v) == 32 || byte_at(input, v) == 9)) { v += 1; }
+        let first = v;
+        while (v < end && _token(byte_at(input, v))) { v += 1; }
+        if (v == first) { return first; }
+        if (_field_is(input, first, v, "close")) { options.close = true; }
+        if (_field_is(input, first, v, "keep-alive")) { options.keep_alive = true; }
+        // This profile neither upgrades nor lets hop-by-hop options hide framing fields.
+        if (_field_is(input, first, v, "upgrade") || _field_is(input, first, v, "host") ||
+            _field_is(input, first, v, "content-length") || _field_is(input, first, v, "transfer-encoding") ||
+            _field_is(input, first, v, "expect")) { return first; }
+        while (v < end && (byte_at(input, v) == 32 || byte_at(input, v) == 9)) { v += 1; }
+        if (v == end) { return -1; }
+        if (byte_at(input, v) != 44) { return v; }
+        v += 1;
+    }
+    return v;
+}
+
+func _parse_request_head(input: string, offset: int, body_limit: int,
+                         classify_connection: bool, options: ref ConnectionOptions): Result<RequestHead, HeadIssue> {
+    if (body_limit < 0 || body_limit > max_body_limit()) { return _issue(HeadCode.BodyLimit, offset); }
     let available = len(input);
-    if (available > head_limit()) { available = head_limit(); }
-    let first = _line_end(input, 0, available);
-    if (first < 0) { return _incomplete(first, available, 0); }
-    let method_end = 0;
+    if (available - offset > head_limit()) { available = offset + head_limit(); }
+    let at_cap = available - offset == head_limit();
+    let first = _line_end(input, offset, available);
+    if (first < 0) { return _incomplete(first, available, offset, at_cap); }
+    let method_end = offset;
     while (method_end < first && _token(byte_at(input, method_end))) { method_end += 1; }
-    if (method_end == 0 || method_end > 32 || method_end == first || byte_at(input, method_end) != 32) {
+    if (method_end == offset || method_end - offset > 32 || method_end == first || byte_at(input, method_end) != 32) {
         return _issue(HeadCode.RequestLine, method_end);
     }
     let target_start = method_end + 1;
@@ -125,11 +150,11 @@ pub func parse_request_head(input: string, body_limit: int): Result<RequestHead,
     let fields = 0;
     while (true) {
         let line = _line_end(input, start, available);
-        if (line < 0) { return _incomplete(line, available, start); }
+        if (line < 0) { return _incomplete(line, available, start, at_cap); }
         if (line == start) {
             if (http11 && len(host) == 0) { return _issue(HeadCode.Host, start); }
             return Result<RequestHead, HeadIssue>.Ok(RequestHead {
-                substr(input, 0, method_end),
+                substr(input, offset, method_end - offset),
                 substr(input, target_start, target_end - target_start),
                 http11, host, length, line + 2
             });
@@ -168,6 +193,9 @@ pub func parse_request_head(input: string, body_limit: int): Result<RequestHead,
                 if (length > body_limit) { return _issue(HeadCode.BodyLimit, v); }
                 v += 1;
             }
+        } else if (classify_connection && _field_is(input, start, name_end, "connection")) {
+            let problem = _connection_options(input, begin, end, ref options);
+            if (problem >= 0) { return _issue(HeadCode.Header, problem); }
         } else if (_field_is(input, start, name_end, "transfer-encoding") ||
             _field_is(input, start, name_end, "expect") || _field_is(input, start, name_end, "upgrade")) {
             return _issue(HeadCode.Unsupported, start);
@@ -175,6 +203,59 @@ pub func parse_request_head(input: string, body_limit: int): Result<RequestHead,
         start = line + 2;
     }
     return _issue(HeadCode.Header, start);
+}
+
+pub func parse_request_head(input: string, body_limit: int): Result<RequestHead, HeadIssue> {
+    let ignored = ConnectionOptions { false, false };
+    return _parse_request_head(input, 0, body_limit, false, ref ignored);
+}
+
+pub enum FrameCode { NeedMore, End, Truncated, InvalidArgument, InvalidHead }
+pub struct FrameIssue { code: FrameCode, head_code: HeadCode, position: int }
+pub struct RequestFrame {
+    method: string,
+    target: string,
+    http11: bool,
+    host: string,
+    body_bytes: int,
+    body_start: int,
+    next_offset: int,
+    keep_alive: bool
+}
+
+func _frame_issue(code: FrameCode, head_code: HeadCode, position: int): Result<RequestFrame, FrameIssue> {
+    return Result<RequestFrame, FrameIssue>.Err(FrameIssue { code, head_code, position });
+}
+
+// Parse exactly one request from a caller-owned buffer. Body bytes and all
+// trailing bytes remain in that buffer; the parser never consumes a socket.
+pub func parse_request_frame(input: string, offset: int, body_limit: int, eof: bool): Result<RequestFrame, FrameIssue> {
+    let size = len(input);
+    if (offset < 0 || offset > size) { return _frame_issue(FrameCode.InvalidArgument, HeadCode.NeedMore, offset); }
+    if (body_limit < 0 || body_limit > max_body_limit()) {
+        return _frame_issue(FrameCode.InvalidArgument, HeadCode.BodyLimit, offset);
+    }
+    if (offset == size && eof) { return _frame_issue(FrameCode.End, HeadCode.NeedMore, offset); }
+    let options = ConnectionOptions { false, false };
+    match (_parse_request_head(input, offset, body_limit, true, ref options)) {
+        case Result.Err(problem): {
+            if (problem.code != HeadCode.NeedMore) {
+                return _frame_issue(FrameCode.InvalidHead, problem.code, problem.position);
+            }
+            if (eof) { return _frame_issue(FrameCode.Truncated, HeadCode.NeedMore, problem.position); }
+            return _frame_issue(FrameCode.NeedMore, HeadCode.NeedMore, problem.position);
+        }
+        case Result.Ok(head): {
+            if (size - head.body_start < head.body_bytes) {
+                if (eof) { return _frame_issue(FrameCode.Truncated, HeadCode.NeedMore, size); }
+                return _frame_issue(FrameCode.NeedMore, HeadCode.NeedMore, size);
+            }
+            return Result<RequestFrame, FrameIssue>.Ok(RequestFrame {
+                head.method, head.target, head.http11, head.host, head.body_bytes, head.body_start,
+                head.body_start + head.body_bytes, !options.close && (head.http11 || options.keep_alive)
+            });
+        }
+    }
 }
 
 pub enum ExchangeCode { InvalidArgument, TimedOut, Io, Truncated, InvalidHead }
