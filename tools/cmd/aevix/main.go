@@ -362,6 +362,11 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 				return err
 			}
 			args = append(args, unicodeArgs...)
+			sqliteArgs, err := nativeSQLiteLinkArgs(providers.sqlite)
+			if err != nil {
+				return err
+			}
+			args = append(args, sqliteArgs...)
 			if runtime.GOOS == "linux" {
 				args = append(args, "-pthread", "-ldl")
 			}

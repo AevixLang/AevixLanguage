@@ -144,6 +144,24 @@ if(UNIX AND AEVIX_OPENSSL_PREFIX)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${AEVIX_OPENSSL_PREFIX}/lib/libcrypto.a" "${CMAKE_BINARY_DIR}/tls/libcrypto.a")
 endif()
 
+# The optional SQLite package requires an explicitly provided static build.
+set(AEVIX_SQLITE_PREFIX "" CACHE PATH "Explicit SQLite static provider prefix")
+if(NOT AEVIX_SQLITE_PREFIX AND DEFINED ENV{AEVIX_SQLITE_PREFIX})
+    set(AEVIX_SQLITE_PREFIX "$ENV{AEVIX_SQLITE_PREFIX}")
+endif()
+if(UNIX AND AEVIX_SQLITE_PREFIX)
+    foreach(required include/sqlite3.h lib/libsqlite3.a)
+        if(NOT EXISTS "${AEVIX_SQLITE_PREFIX}/${required}")
+            message(FATAL_ERROR "SQLite provider prefix lacks ${required}")
+        endif()
+    endforeach()
+    add_library(aevix-sqlite STATIC src/aevix_sqlite.c src/aevix_sqlite_bridge.c)
+    target_include_directories(aevix-sqlite PRIVATE "${AEVIX_SQLITE_PREFIX}/include")
+    set_target_properties(aevix-sqlite PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/sqlite")
+    configure_file("${AEVIX_SQLITE_PREFIX}/lib/libsqlite3.a"
+                   "${CMAKE_BINARY_DIR}/sqlite/libsqlite3.a" COPYONLY)
+endif()
+
 llvm_map_components_to_libnames(llvm_libs core executionengine orcjit native)
 target_link_libraries(aevix-backend ${llvm_libs})
 

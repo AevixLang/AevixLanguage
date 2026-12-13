@@ -1237,6 +1237,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"entropy_bytes_raw", "string"},
+            {"sqlite_call_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
@@ -2572,6 +2573,34 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             builder->CreateCall(read, {count, data, length});
             return make_string_slice(builder->CreateLoad(ptr, data),
                                      builder->CreateLoad(i32, length));
+        }
+
+        if (call->callee == "sqlite_call_raw") {
+            if (call->args.size() != 5 || !call->explicit_ref_args.empty()) error("SQLite call has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* i64 = builder->getInt64Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < 5; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (i == 4) {
+                    if (!is_string_slice(value->getType())) error("SQLite ABI requires a string input");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != (i == 3 ? i64 : i32)) error("SQLite ABI argument has the wrong width");
+                    args.push_back(value);
+                }
+            }
+            auto* out = create_alloca(pty, nullptr, "sqlite.result.ptr");
+            auto* length = create_alloca(i32, nullptr, "sqlite.result.size");
+            args.push_back(out);
+            args.push_back(length);
+            auto callee = module->getOrInsertFunction("__aevix_sqlite_call_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {i32,i32,i32,i64,pty,i32,pty,pty}, false));
+            builder->CreateCall(callee, args);
+            return make_string_slice(builder->CreateLoad(pty, out), builder->CreateLoad(i32, length));
         }
 
         if (call->callee == "tls_context_raw" || call->callee == "tls_context_close_raw" ||

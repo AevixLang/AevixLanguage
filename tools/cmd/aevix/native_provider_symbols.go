@@ -9,12 +9,13 @@ import (
 )
 
 type nativeProviderRequirements struct {
-	tls, unicode bool
+	tls, unicode, sqlite bool
 }
 
 func (p *nativeProviderRequirements) reference(symbol string) {
 	p.tls = p.tls || strings.HasPrefix(symbol, "__aevix_tls_")
 	p.unicode = p.unicode || symbol == "__aevix_unicode_transform_raw"
+	p.sqlite = p.sqlite || symbol == "__aevix_sqlite_call_raw"
 }
 
 // Inspect the actual undefined ABI references selected by code generation.

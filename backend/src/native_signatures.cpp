@@ -72,6 +72,7 @@ bool reserved_native_symbol(std::string_view name) {
         "net_tcp_send_raw",
         "tls_context_raw",
         "tls_context_close_raw",
+        "sqlite_call_raw",
         "tls_accept_raw",
         "tls_session_close_raw",
         "tls_receive_raw",

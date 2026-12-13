@@ -467,6 +467,7 @@ private:
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"entropy_bytes_raw", "string"},
+            {"sqlite_call_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
@@ -1457,6 +1458,18 @@ std::string Checker::check_call(Call* c) {
                 const auto type = infer(c->args[0].get());
                 if (type != "int" && type != "i32")
                     error(name + "() count must be int or i32", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "sqlite_call_raw") {
+            if (c->args.size() != 5 || !c->explicit_ref_args.empty()) {
+                error("sqlite_call_raw expects int, int, int, i64, string", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i < 3 ? (type != "int" && type != "i32") : (i == 3 ? type != "i64" : type != "string"))
+                    error("sqlite_call_raw argument type does not match the ABI", c->line, c->col);
             }
             return bi->second;
         }
