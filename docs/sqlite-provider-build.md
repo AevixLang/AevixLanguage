@@ -27,11 +27,16 @@ Point the compiler build at the verified prefix with `AEVIX_SQLITE_PREFIX`,
 then pass the provider build directory (not its `prefix` child) to
 `build_bundle.py --sqlite-provider`. This puts the adapter and exact static
 archive in the signed core; ordinary executables still do not link SQLite.
-The Aevix source module is separate from stdlib at
-`share/aevix/packages/sqlite/sqlite.aev`. Remove that option to build a
-bundle without provider archives or module. A signed installer rechecks the
-provider inventory and file fingerprints before it accepts the bundle.
+The source driver is the separately versioned `aevix_sqlite` package, not
+a standard library module or an installer payload. Add a local or pinned
+package with the package manager and import `"aevix_sqlite:sqlite"`. Omit
+the provider option to build a bundle without native SQLite support. The
+installer checks the provider inventory and hashes before accepting it.
 
 Before publishing this variant, run `check_sqlite_consumer.sh` against its
-installed compiler for both native targets. It verifies the unrelated build,
-cached linking, persisted bytes, and absence of a host SQLite dependency.
+installed compiler for both native targets. Pass the reviewed package checkout
+as the third argument. The check verifies the unrelated build, a locked offline
+package install, cached linking, persisted bytes and no host SQLite dependency.
+
+For the compiler integration tests, set `AEVIX_TEST_SQLITE=1` and
+`AEVIX_TEST_SQLITE_PACKAGE` to an absolute path to the reviewed checkout.

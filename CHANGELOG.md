@@ -20,6 +20,12 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Scalar task pools support typed timed waits and opt-in cooperative cancellation.
 - Readiness polling and bounded persistent HTTP/1.x over TCP, with separate
   reader and writer deadlines.
+- The [loopback HTTP example](examples/http-reactor/) demonstrates that a
+  client sending a body slowly does not stall unrelated clients. The
+  [CSV importer example](examples/csv-invoices/) uses bounded workers and
+  publishes no partial report when a later row fails.
+- Optional native SQLite support links only when used. The separately
+  versioned driver is a package, not part of the standard library.
 - `aevix test --isolate` uses private temporary working directories; nested
   value-only record debug metadata and SOS decision reports cover more cases.
 

@@ -17,7 +17,6 @@ var sqliteFiles = []struct {
 }{
 	{"libexec/aevix/sqlite/libaevix-sqlite.a", true},
 	{"libexec/aevix/sqlite/libsqlite3.a", true},
-	{"share/aevix/packages/sqlite/sqlite.aev", false},
 	{"share/aevix/licenses/SQLite.txt", false},
 	{"share/aevix/licenses/SQLite-provenance.json", false},
 }

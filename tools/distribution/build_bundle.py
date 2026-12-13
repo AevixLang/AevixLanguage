@@ -193,13 +193,12 @@ def stage_tls_provider(source, stage, version, upstream_sha256, license_path):
 
 SQLITE_ARCHIVES = ("libaevix-sqlite.a", "libsqlite3.a")
 SQLITE_INSTALL = Path("libexec/aevix/sqlite")
-SQLITE_MODULE = Path("share/aevix/packages/sqlite/sqlite.aev")
 SQLITE_NOTICE = Path("share/aevix/licenses/SQLite.txt")
 SQLITE_PROVENANCE = Path("share/aevix/licenses/SQLite-provenance.json")
 SQLITE_ARCHIVE_LIMIT = 16 << 20
 
 
-def stage_sqlite_provider(source, compiled_provider, module, stage, target):
+def stage_sqlite_provider(source, compiled_provider, stage, target):
     """Stage SQLite only on explicit request and against the pinned static build."""
     if compiled_provider is None:
         return None
@@ -224,9 +223,6 @@ def stage_sqlite_provider(source, compiled_provider, module, stage, target):
             raise ValueError(f"invalid SQLite static archive: {exc}") from exc
     if digest(source / "libsqlite3.a") != meta["static_sha256"]:
         raise ValueError("SQLite link archive differs from the verified build")
-    if not module.is_file() or module.is_symlink() or not 1 <= module.stat().st_size <= 1 << 20:
-        raise ValueError("missing bounded SQLite source module")
-    files[SQLITE_MODULE] = module
     files[SQLITE_PROVENANCE] = proof
     if any((stage / path).exists() or (stage / path).is_symlink() for path in [*files, SQLITE_NOTICE]):
         raise ValueError("SQLite payload was already staged")
@@ -461,8 +457,7 @@ def main():
             p.error(str(exc))
         try:
             sqlite = stage_sqlite_provider(
-                ROOT / "backend" / "build" / "sqlite", a.sqlite_provider,
-                ROOT / "packages" / "sqlite" / "src" / "sqlite.aev", stage, target)
+                ROOT / "backend" / "build" / "sqlite", a.sqlite_provider, stage, target)
         except (OSError, ValueError, KeyError) as exc:
             p.error(str(exc))
         if sqlite is not None:

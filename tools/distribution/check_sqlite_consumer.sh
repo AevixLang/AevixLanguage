@@ -1,14 +1,13 @@
 #!/bin/sh
 # Use only the installed Aevix toolchain, not the source build or host SQLite.
 set -eu
-[ "$#" -eq 3 ] || { echo "usage: $0 INSTALLED_AEVIX PYTHON CHECKOUT" >&2; exit 2; }
+[ "$#" -eq 3 ] || { echo "usage: $0 INSTALLED_AEVIX PYTHON SQLITE_PACKAGE" >&2; exit 2; }
 [ -f "$1" ] && [ ! -L "$1" ]
 cli="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
 python=$2
-checkout="$(cd "$3" && pwd -P)"
-toolchain="$(cd "$(dirname "$cli")/.." && pwd -P)"
-module="$toolchain/share/aevix/packages/sqlite/sqlite.aev"
-test -f "$module"
+package="$(cd "$3" && pwd -P)"
+test -f "$package/aevix.toml"
+test -f "$package/sqlite.aev"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aevix-sqlite-installed.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
@@ -35,8 +34,9 @@ if grep -iE 'libsqlite3' plain.deps || grep -E '[[:space:]]_?(__aevix_sqlite_|sq
     echo "unrelated executable pulled in the SQLite provider" >&2
     exit 1
 fi
-cp "$module" sqlite.aev
-cp "$checkout/packages/sqlite/examples/roundtrip.aev" main.aev
+sed '1s|"../sqlite.aev"|"aevix_sqlite:sqlite"|' "$package/examples/roundtrip.aev" > main.aev
+"$cli" pkg add aevix_sqlite --path "$package"
+"$cli" pkg install --locked --offline
 AEVIX_OBJECT_CACHE=1 "$cli" build -o "$tmp/database"
 AEVIX_OBJECT_CACHE=1 "$cli" build -v -o "$tmp/database" > cache.log 2>&1 || { cat cache.log >&2; exit 1; }
 grep -F 'object cache hit (skipped opt and llc)' cache.log

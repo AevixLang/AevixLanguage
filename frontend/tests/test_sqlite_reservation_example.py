@@ -1,7 +1,6 @@
 """Prove durable request identity and rollback in the native Aevix example."""
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 import subprocess
 
@@ -17,9 +16,21 @@ TOOLCHAIN = Path(os.environ.get("AEVIX_RESERVATION_TEST_ROOT", ROOT))
     ["--mode", "debug"], ["--mode", "release"], ["--mode", "release", "--sos"],
 ])
 def test_reservation_replay_and_atomic_rollback(tmp_path, flags):
-    shutil.copyfile(ROOT / "packages/sqlite/examples/reservation.aev", tmp_path / "main.aev")
-    shutil.copyfile(TOOLCHAIN / "packages/sqlite/src/sqlite.aev", tmp_path / "sqlite.aev")
-    (tmp_path / "aevix.toml").write_text('[build]\nentry = "main.aev"\n', encoding="utf-8")
+    package = Path(os.environ["AEVIX_TEST_SQLITE_PACKAGE"]).resolve(strict=True)
+    source = (package / "examples" / "reservation.aev").read_text(encoding="utf-8")
+    assert source.startswith('import "../sqlite.aev"')
+    (tmp_path / "main.aev").write_text(
+        source.replace('"../sqlite.aev"', '"aevix_sqlite:sqlite"', 1), encoding="utf-8"
+    )
+    (tmp_path / "aevix.toml").write_text(
+        '[package]\nname = "sqlite_integration"\nversion = "1.0.0"\n'
+        '[build]\nentry = "main.aev"\n', encoding="utf-8",
+    )
+    extra = ["-root", TOOLCHAIN]
+    for command in (["pkg", "add", "aevix_sqlite", "--path", package],
+                    ["pkg", "install", "--locked", "--offline"]):
+        result = subprocess.run([CLI, *extra, *command], cwd=tmp_path, capture_output=True, timeout=30)
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
     executable = tmp_path / "reservation"
     build = subprocess.run(
         [CLI, "-root", TOOLCHAIN, "build", *flags, "-o", executable],

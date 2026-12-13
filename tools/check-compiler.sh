@@ -57,7 +57,29 @@ python3 examples/acceptance/test_catalog.py --aevix ./aevix --aevix-pm ./aevix-p
 
 python3 examples/aevix-backup/test_backup.py --aevix ./aevix | tee "$report_dir/backup-project.log"
 
-./aevix selftest -q frontend/tests --junitxml="$report_dir/selftest.xml"
+# Test the native ABI when the verified provider is configured, without a
+# network fetch of the separately versioned high-level driver.
+if [[ -n "${AEVIX_SQLITE_PREFIX:-}" ]]; then
+    sqlite_flags=(-std=c17 -O2 -Wall -Wextra -Werror -pthread -Ibackend/src -I"$AEVIX_SQLITE_PREFIX/include")
+    sqlite_libs=("$AEVIX_SQLITE_PREFIX/lib/libsqlite3.a" -lm)
+    clang "${sqlite_flags[@]}" frontend/tests/stdlib_sqlite/provider.c backend/src/aevix_sqlite.c \
+        "${sqlite_libs[@]}" -o "$report_dir/aevix-sqlite-provider-test"
+    rm -f -- "$report_dir/aevix-sqlite-contract.db"
+    "$report_dir/aevix-sqlite-provider-test" "$report_dir/aevix-sqlite-contract.db"
+    clang "${sqlite_flags[@]}" frontend/tests/stdlib_sqlite/bridge.c \
+        backend/src/aevix_sqlite.c backend/src/aevix_sqlite_bridge.c \
+        "${sqlite_libs[@]}" -o "$report_dir/aevix-sqlite-bridge-test"
+    "$report_dir/aevix-sqlite-bridge-test"
+fi
+
+provider_tests=()
+if [[ "${AEVIX_TEST_SQLITE:-0}" == 1 ]]; then
+    test -f "${AEVIX_TEST_SQLITE_PACKAGE:?Set the reviewed SQLite package checkout}/aevix.toml"
+else
+    echo "External SQLite package acceptance is not selected in this compiler-only run."
+    provider_tests+=(--ignore=frontend/tests/test_optional_sqlite.py --ignore=frontend/tests/test_sqlite_reservation_example.py)
+fi
+./aevix selftest -q frontend/tests "${provider_tests[@]}" --junitxml="$report_dir/selftest.xml"
 python3 - "$report_dir/selftest.xml" <<'PY'
 import sys
 from xml.etree import ElementTree
