@@ -6,6 +6,11 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `aevix workspace check` checks all listed project entries without building or fetching dependencies.
+- Text test failures show a bounded byte diff when stdout differs; JSON output keeps its existing schema.
+
 ## [0.18.0] — 2026-12-13
 
 ### Added
