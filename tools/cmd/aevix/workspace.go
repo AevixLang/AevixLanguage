@@ -13,7 +13,7 @@ import (
 )
 
 const workspaceManifest = "aevix.workspace.toml"
-const workspaceUsage = "Usage: aevix workspace list|build|test|sync [--member PATH] [--locked [--offline]]"
+const workspaceUsage = "Usage: aevix workspace list|check|build|test|sync [--member PATH] [--locked [--offline]]"
 
 type workspaceMember struct{ label, dir string }
 
@@ -163,7 +163,7 @@ func executeWorkspace(args []string, out io.Writer) error {
 	}
 	action := args[0]
 	switch action {
-	case "list", "build", "test", "sync":
+	case "list", "check", "build", "test", "sync":
 	default:
 		return errors.New(workspaceUsage)
 	}
@@ -223,6 +223,9 @@ func executeWorkspace(args []string, out io.Writer) error {
 		return err
 	}
 	child := []string{"-root", root, action}
+	if action == "check" {
+		child = append(child, "--project")
+	}
 	if action == "sync" {
 		child = []string{"-root", root, "pkg", "install", "--locked"}
 		if *offline {

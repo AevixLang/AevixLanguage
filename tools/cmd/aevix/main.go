@@ -793,7 +793,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: aevix <command> [arguments]")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Commands:")
-	fmt.Fprintln(os.Stderr, "  workspace list|build|test|sync  Work with explicitly listed projects")
+	fmt.Fprintln(os.Stderr, "  workspace list|check|build|test|sync  Work with explicitly listed projects")
 	fmt.Fprintln(os.Stderr, "  fmt [--stdin | [--check] [FILE]]  Format Aevix source files")
 	fmt.Fprintln(os.Stderr, "  --version | doctor      Show version or check the compiler installation")
 	fmt.Fprintln(os.Stderr, "  new <name>               Create a project with source and tests")

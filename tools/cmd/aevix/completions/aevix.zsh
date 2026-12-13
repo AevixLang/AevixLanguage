@@ -34,7 +34,7 @@ _aevix() {
             run) opts=(-v --sos --) ;;
             fmt) opts=(--check --stdin --help) ;;
             test) opts=(--filter --timeout --format --help) ;;
-            workspace) opts=(list build test sync) ;;
+            workspace) opts=(list check build test sync) ;;
         esac
     elif [[ $cmd == pkg && $action == cache ]] && (( CURRENT == start+2 )); then
         opts=(info path list clean)

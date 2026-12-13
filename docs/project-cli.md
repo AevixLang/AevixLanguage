@@ -118,13 +118,16 @@ Commands may run from the root or a member:
 
 ```sh
 aevix workspace list
+aevix workspace check
 aevix workspace build
 aevix workspace test --member apps/demo
 aevix workspace sync --locked --offline
 ```
 
-List, build and test use the explicit member order. Use `--member` for one
-project. Build/test do not install dependencies. Sync uses the ordinary
+List, check, build and test use the explicit member order. Use `--member` for
+one project. Check runs the normal project semantic check for each entry,
+reports all failed members, and does not link or install anything. Build and
+test also do not install dependencies. Sync uses the ordinary
 package manager, requires `--locked`, and does not change lockfiles.
 A workspace run uses one toolchain; a member pinned to a different version
 is reported before any member is built, tested, or installed.

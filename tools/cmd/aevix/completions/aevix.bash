@@ -33,7 +33,7 @@ _aevix_complete() {
             run) options='-v --sos --' ;;
             fmt) options='--check --stdin --help' ;;
             test) options='--filter --timeout --format --help' ;;
-            workspace) options='list build test sync' ;;
+            workspace) options='list check build test sync' ;;
         esac
     elif [[ $cmd == pkg && $action == cache ]] && (( COMP_CWORD == start+2 )); then
         options='info path list clean'
