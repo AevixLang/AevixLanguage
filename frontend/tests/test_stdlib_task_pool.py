@@ -113,3 +113,15 @@ def test_pool_native_state_machine(tmp_path):
         timeout=30, check=True,
     )
     subprocess.run([exe], timeout=15, check=True)
+
+
+@pytest.mark.skipif(sys.platform not in {"darwin", "linux"}, reason="native task condition clock")
+def test_pool_native_cooperative_cancellation(tmp_path):
+    source = ROOT / "frontend" / "tests" / "fixtures" / "task_cooperative_contract.c"
+    exe = tmp_path / "pool-cancellation"
+    subprocess.run(
+        ["cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+         "-I", ROOT / "backend" / "src", source, "-o", exe],
+        timeout=30, check=True,
+    )
+    subprocess.run([exe], timeout=15, check=True)

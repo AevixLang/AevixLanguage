@@ -3,6 +3,7 @@
 #if !defined(_WIN32)
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 enum { AEVIX_EMPTY, AEVIX_QUEUED, AEVIX_RUNNING, AEVIX_DONE, AEVIX_CANCELED };
 enum { AEVIX_POOL_MAX_WORKERS=8, AEVIX_POOL_MAX_SLOTS=64 };
@@ -10,7 +11,7 @@ enum { AEVIX_POOL_MAX_WAIT_MS=60000, AEVIX_POOL_TAKEN=0, AEVIX_POOL_CANCELED=1,
        AEVIX_POOL_TIMEOUT=2, AEVIX_POOL_BAD_WAIT=-1, AEVIX_POOL_STALE=-2,
        AEVIX_POOL_CLOCK_ERROR=-4 };
 struct aevix_async_slot {
-    int32_t id, state;
+    int32_t id, state, cooperative;
     int64_t (*fn)(int64_t);
     int64_t input, result;
 };
@@ -19,9 +20,12 @@ static struct {
     pthread_cond_t update;
     pthread_t workers[AEVIX_POOL_MAX_WORKERS];
     struct aevix_async_slot slots[AEVIX_POOL_MAX_SLOTS];
+    atomic_int requested[AEVIX_POOL_MAX_SLOTS];
     int32_t id, next;
     int used, capacity, closing, registered;
 } aevix_async;
+/* Held only while the matching slot executes on this worker. */
+static _Thread_local atomic_int *aevix_current_request;
 
 static struct aevix_async_slot* aevix_pool_find(int32_t id) {
     if (id <= 0) return NULL;
@@ -102,13 +106,20 @@ static void* aevix_pool_worker(void* unused) {
             continue;
         }
         s->state=AEVIX_RUNNING;
+        atomic_int *requested=&aevix_async.requested[s-aevix_async.slots];
+        aevix_current_request=s->cooperative ? requested : NULL;
         int64_t (*fn)(int64_t)=s->fn;
         int64_t input=s->input;
         aevix_pair_must(pthread_mutex_unlock(&aevix_async.lock));
         int64_t result=fn(input);
         aevix_pair_must(pthread_mutex_lock(&aevix_async.lock));
-        s->result=result;
-        s->state=AEVIX_DONE;
+        aevix_current_request=NULL;
+        if (s->cooperative && atomic_load_explicit(requested,memory_order_relaxed)) {
+            s->state=AEVIX_CANCELED;
+        } else {
+            s->result=result;
+            s->state=AEVIX_DONE;
+        }
         aevix_pair_must(pthread_cond_broadcast(&aevix_async.update));
     }
     aevix_pair_must(pthread_mutex_unlock(&aevix_async.lock));
@@ -159,9 +170,9 @@ int32_t __aevix_task_pool_open(int32_t workers, int32_t capacity) {
     return aevix_async.id=++aevix_async.next;
 #endif
 }
-int32_t __aevix_task_submit_i64(int32_t pool, int64_t (*fn)(int64_t), int64_t input) {
+static int32_t aevix_submit_scalar(int32_t pool, int64_t (*fn)(int64_t), int64_t input, int cooperative) {
 #if defined(_WIN32)
-    (void)pool; (void)fn; (void)input; return -3;
+    (void)pool; (void)fn; (void)input; (void)cooperative; return -3;
 #else
     if (pool<=0 || pool!=aevix_async.id || !fn) return -2;
     if (aevix_async.next==INT32_MAX) return -4;
@@ -171,7 +182,8 @@ int32_t __aevix_task_submit_i64(int32_t pool, int64_t (*fn)(int64_t), int64_t in
         struct aevix_async_slot* s=&aevix_async.slots[i];
         if(s->state!=AEVIX_EMPTY) continue;
         id=++aevix_async.next;
-        *s=(struct aevix_async_slot){ .id=id, .state=AEVIX_QUEUED, .fn=fn, .input=input };
+        atomic_store_explicit(&aevix_async.requested[i],0,memory_order_relaxed);
+        *s=(struct aevix_async_slot){ .id=id, .state=AEVIX_QUEUED, .cooperative=cooperative, .fn=fn, .input=input };
         aevix_pair_must(pthread_cond_broadcast(&aevix_async.update));
         break;
     }
@@ -179,9 +191,23 @@ int32_t __aevix_task_submit_i64(int32_t pool, int64_t (*fn)(int64_t), int64_t in
     return id;
 #endif
 }
-int32_t __aevix_task_cancel(int32_t pool, int32_t job) {
+int32_t __aevix_task_submit_i64(int32_t pool, int64_t (*fn)(int64_t), int64_t input) {
+    return aevix_submit_scalar(pool,fn,input,0);
+}
+int32_t __aevix_task_submit_cooperative_i64(int32_t pool, int64_t (*fn)(int64_t), int64_t input) {
+    return aevix_submit_scalar(pool,fn,input,1);
+}
+int32_t __aevix_task_cancel_pending(void) {
 #if defined(_WIN32)
-    (void)pool; (void)job; return -3;
+    return 0;
+#else
+    return aevix_current_request &&
+           atomic_load_explicit(aevix_current_request,memory_order_relaxed);
+#endif
+}
+static int32_t aevix_task_request(int32_t pool, int32_t job, int cooperative) {
+#if defined(_WIN32)
+    (void)pool; (void)job; (void)cooperative; return -3;
 #else
     if (pool<=0 || pool!=aevix_async.id) return -2;
     aevix_pair_must(pthread_mutex_lock(&aevix_async.lock));
@@ -191,10 +217,19 @@ int32_t __aevix_task_cancel(int32_t pool, int32_t job) {
         s->state=AEVIX_CANCELED;
         result=1;
         aevix_pair_must(pthread_cond_broadcast(&aevix_async.update));
+    } else if (s && s->state==AEVIX_RUNNING && cooperative && s->cooperative) {
+        atomic_store_explicit(&aevix_async.requested[s-aevix_async.slots],1,memory_order_relaxed);
+        result=2;
     }
     aevix_pair_must(pthread_mutex_unlock(&aevix_async.lock));
     return result;
 #endif
+}
+int32_t __aevix_task_cancel(int32_t pool, int32_t job) {
+    return aevix_task_request(pool,job,0);
+}
+int32_t __aevix_task_request_cancel(int32_t pool, int32_t job) {
+    return aevix_task_request(pool,job,1);
 }
 int32_t __aevix_task_take_i64(int32_t pool, int32_t job, int64_t* out) {
 #if defined(_WIN32)
