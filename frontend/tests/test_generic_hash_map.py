@@ -1,4 +1,6 @@
 """Check Map with nominal keys against independent results and native bounds."""
+from pathlib import Path
+
 from test_tagged_enum import run_native_examples
 
 
@@ -126,3 +128,11 @@ values.states = new int[1];
 print wrote(maps.map_put<int,int>(ref values, 1, 0));
 print test_read(maps.map_get<int,int>(values, 1));
 ''', "-1\n-2\n-2\n")})
+
+
+def test_native_generic_map_preserves_nominal_record_values_after_delete():
+    source = Path(__file__).with_name("stdlib_hash_map") / "record_value.aev"
+    run_native_examples(
+        {"record-value": (source.read_text(encoding="utf-8"), "map-record-value-ok\n")},
+        files={"owner.aev": OWNER},
+    )

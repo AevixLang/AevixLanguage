@@ -1,0 +1,36 @@
+import "std:hash_map" as maps;
+import "owner.aev" as ids;
+
+func record_value(result: Result<Option<ids.OrderId>, maps.MapError>): int {
+    match (result) {
+        case Result.Ok(item): {
+            return match (item) { case Option.Some(value) => value.value, case Option.None => -99 };
+        }
+        case Result.Err(problem): { return -98; }
+    }
+    return -97;
+}
+
+func was_inserted(result: Result<maps.MapWrite, maps.MapError>): bool {
+    return match (result) {
+        case Result.Ok(outcome) => outcome == maps.MapWrite.Inserted,
+        case Result.Err(problem) => false
+    };
+}
+
+let orders = maps.new_map<ids.OrderId,ids.OrderId>();
+let first = ids.OrderId { 1 };
+let second = ids.OrderId { 2 };
+let third = ids.OrderId { 3 };
+let zero = ids.OrderId { 0 };
+assert(was_inserted(maps.map_put<ids.OrderId,ids.OrderId>(ref orders, first, zero)));
+assert(was_inserted(maps.map_put<ids.OrderId,ids.OrderId>(ref orders, second, ids.OrderId { 12 })));
+assert(was_inserted(maps.map_put<ids.OrderId,ids.OrderId>(ref orders, third, ids.OrderId { -3 })));
+zero.value = 88;
+assert(record_value(maps.map_get<ids.OrderId,ids.OrderId>(orders, first)) == 0);
+assert(record_value(maps.map_remove<ids.OrderId,ids.OrderId>(ref orders, second)) == 12);
+assert(record_value(maps.map_get<ids.OrderId,ids.OrderId>(orders, second)) == -99);
+assert(record_value(maps.map_get<ids.OrderId,ids.OrderId>(orders, third)) == -3);
+assert(record_value(maps.map_remove<ids.OrderId,ids.OrderId>(ref orders, first)) == 0);
+assert(record_value(maps.map_get<ids.OrderId,ids.OrderId>(orders, third)) == -3);
+print "map-record-value-ok";

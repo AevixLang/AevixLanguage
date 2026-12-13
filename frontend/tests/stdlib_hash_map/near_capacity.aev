@@ -1,0 +1,67 @@
+import "std:hash_map" as maps;
+
+func write_result(result: Result<maps.MapWrite, maps.MapError>): int {
+    match (result) {
+        case Result.Ok(outcome): {
+            return match (outcome) {
+                case maps.MapWrite.Inserted => 1,
+                case maps.MapWrite.Replaced => 2
+            };
+        }
+        case Result.Err(problem): {
+            return match (problem) {
+                case maps.MapError.AtCapacity => 3,
+                default => 4
+            };
+        }
+    }
+    return 5;
+}
+
+func value_result(result: Result<Option<int>, maps.MapError>): int {
+    match (result) {
+        case Result.Ok(item): {
+            return match (item) { case Option.Some(value) => value, case Option.None => -1 };
+        }
+        case Result.Err(problem): { return -2; }
+    }
+    return -3;
+}
+
+func count_result(result: Result<int, maps.MapError>): int {
+    return match (result) { case Result.Ok(count) => count, case Result.Err(problem) => -1 };
+}
+
+let table = maps.new_map<int,int>();
+let key = 0;
+while (key < 786430) {
+    assert(write_result(maps.map_put<int,int>(ref table, key, key)) == 1);
+    key += 1;
+}
+
+// These keys share a home at the end of the final allocation. The second
+// wraps past that slot and must probe over the densely occupied prefix.
+assert(write_result(maps.map_put<int,int>(ref table, -1, 21)) == 1);
+assert(write_result(maps.map_put<int,int>(ref table, 1048575, 0)) == 1);
+assert(count_result(maps.map_len<int,int>(table)) == 786432);
+assert(write_result(maps.map_put<int,int>(ref table, 1300000, 100)) == 3);
+assert(count_result(maps.map_len<int,int>(table)) == 786432);
+assert(value_result(maps.map_get<int,int>(table, 1300000)) == -1);
+assert(write_result(maps.map_put<int,int>(ref table, -1, 22)) == 2);
+assert(value_result(maps.map_get<int,int>(table, -1)) == 22);
+assert(value_result(maps.map_get<int,int>(table, 1048575)) == 0);
+assert(value_result(maps.map_remove<int,int>(ref table, -1)) == 22);
+assert(value_result(maps.map_get<int,int>(table, 1048575)) == 0);
+assert(value_result(maps.map_get<int,int>(table, 0)) == 0);
+assert(value_result(maps.map_get<int,int>(table, 786429)) == 786429);
+assert(value_result(maps.map_get<int,int>(table, -1)) == -1);
+assert(count_result(maps.map_len<int,int>(table)) == 786431);
+assert(write_result(maps.map_put<int,int>(ref table, 1300000, 100)) == 1);
+assert(value_result(maps.map_get<int,int>(table, 1300000)) == 100);
+assert(count_result(maps.map_len<int,int>(table)) == 786432);
+assert(count_result(maps.map_clear<int,int>(ref table)) == 786432);
+assert(count_result(maps.map_len<int,int>(table)) == 0);
+assert(value_result(maps.map_get<int,int>(table, 1048575)) == -1);
+assert(write_result(maps.map_put<int,int>(ref table, 1048575, 0)) == 1);
+assert(value_result(maps.map_get<int,int>(table, 1048575)) == 0);
+print "map-near-capacity-ok";
