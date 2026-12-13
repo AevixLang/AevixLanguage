@@ -79,3 +79,70 @@ pub func send_chunk(connection: Connection, bytes: string, timeout_ms: int): Res
     if (sent > 0) { return Result<int, NetError>.Ok(sent); }
     return Result<int, NetError>.Err(_error(sent));
 }
+
+pub enum WatchKind { Listener, Connection }
+pub struct Watch { token: int, kind: WatchKind, want_read: bool, want_write: bool }
+pub struct Ready { readable: bool, writable: bool, hangup: bool, failed: bool }
+
+pub func watch_listener(listener: Listener): Watch {
+    return Watch { listener.token, WatchKind.Listener, true, false };
+}
+
+pub func watch_connection(connection: Connection, want_read: bool, want_write: bool): Watch {
+    return Watch { connection.token, WatchKind.Connection, want_read, want_write };
+}
+
+pub func max_watches(): int { return 64; }
+
+// One snapshot, no persistent registration or ownership transfer. Output is
+// unchanged on error and follows input order; an empty event mask is valid.
+pub func wait_ready(watches: Watch[], events: Ready[], timeout_ms: int): Result<int, NetError> {
+    let count = len(watches);
+    if (count < 1 || count > max_watches() || count != len(events) || timeout_ms < 0 || timeout_ms > 600000) {
+        return Result<int, NetError>.Err(NetError.InvalidArgument);
+    }
+    let packet = new u8[count * 6];
+    let i = 0;
+    while (i < count) {
+        let w = watches[i];
+        if (w.token <= 0 || (!w.want_read && !w.want_write) ||
+            (w.kind == WatchKind.Listener && (!w.want_read || w.want_write))) {
+            return Result<int, NetError>.Err(NetError.InvalidArgument);
+        }
+        let base = i * 6;
+        let token = w.token;
+        let k = 0;
+        while (k < 4) {
+            packet[base + k] = to_u8(token % 256);
+            token /= 256;
+            k += 1;
+        }
+        let kind = 1;
+        if (w.kind == WatchKind.Connection) { kind = 2; }
+        let interest = 0;
+        if (w.want_read) { interest += 1; }
+        if (w.want_write) { interest += 2; }
+        packet[base + 4] = to_u8(kind);
+        packet[base + 5] = to_u8(interest);
+        i += 1;
+    }
+    let result = net_tcp_wait_ready_raw(string_from_bytes(packet, len(packet)), timeout_ms);
+    if (len(result) == 0) { return Result<int, NetError>.Err(NetError.Io); }
+    let status = byte_at(result, 0);
+    if (status != 0) { return Result<int, NetError>.Err(_error(0 - status)); }
+    if (len(result) != count + 1) { return Result<int, NetError>.Err(NetError.Io); }
+    i = 0;
+    while (i < count) {
+        if (byte_at(result, i + 1) > 15) { return Result<int, NetError>.Err(NetError.Io); }
+        i += 1;
+    }
+    let ready = 0;
+    i = 0;
+    while (i < count) {
+        let mask = byte_at(result, i + 1);
+        events[i] = Ready { mask % 2 != 0, mask / 2 % 2 != 0, mask / 4 % 2 != 0, mask / 8 % 2 != 0 };
+        if (mask != 0) { ready += 1; }
+        i += 1;
+    }
+    return Result<int, NetError>.Ok(ready);
+}

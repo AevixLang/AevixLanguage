@@ -479,6 +479,7 @@ private:
             {"net_tcp_accept_raw", "int"},
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
+            {"net_tcp_wait_ready_raw", "string"},
             {"net_tcp_send_raw", "int"},
             {"tls_context_raw", "int"},
             {"tls_context_close_raw", "int"},
@@ -1356,6 +1357,7 @@ std::string Checker::check_call(Call* c) {
             else if (name == "net_tcp_accept_raw") { count = 2; }
             else if (name == "net_tcp_close_raw") { count = 2; }
             else if (name == "net_tcp_receive_raw") { count = 3; }
+            else if (name == "net_tcp_wait_ready_raw") { count = 2; string_arg = 0; }
             else if (name == "net_tcp_send_raw") { count = 3; string_arg = 1; }
             if (c->args.size() != count) {
                 error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);

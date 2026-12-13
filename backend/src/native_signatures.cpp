@@ -68,6 +68,7 @@ bool reserved_native_symbol(std::string_view name) {
         "net_tcp_accept_raw",
         "net_tcp_close_raw",
         "net_tcp_receive_raw",
+        "net_tcp_wait_ready_raw",
         "net_tcp_send_raw",
         "tls_context_raw",
         "tls_context_close_raw",

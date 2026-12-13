@@ -1247,6 +1247,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"net_tcp_accept_raw", "int"},
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
+            {"net_tcp_wait_ready_raw", "string"},
             {"net_tcp_send_raw", "int"},
             {"tls_context_raw", "int"},
             {"tls_context_close_raw", "int"},
@@ -2363,22 +2364,26 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             call->callee == "net_tcp_accept_raw" ||
             call->callee == "net_tcp_close_raw" ||
             call->callee == "net_tcp_receive_raw" ||
+            call->callee == "net_tcp_wait_ready_raw" ||
             call->callee == "net_tcp_send_raw") {
             auto* pty = llvm::PointerType::getUnqual(*context);
             auto* i32 = builder->getInt32Ty();
             auto* void_type = builder->getVoidTy();
             std::vector<llvm::Value*> args;
-            const bool with_string = call->callee == "net_tcp_connect_literal_raw" ||
-                call->callee == "net_tcp_listen_literal_raw" || call->callee == "net_tcp_send_raw";
+            size_t string_arg = static_cast<size_t>(-1);
+            if (call->callee == "net_tcp_connect_literal_raw" ||
+                call->callee == "net_tcp_listen_literal_raw" || call->callee == "net_tcp_send_raw") string_arg = 1;
+            if (call->callee == "net_tcp_wait_ready_raw") string_arg = 0;
             size_t count = 3;
             if (call->callee == "net_tcp_connect_literal_raw" || call->callee == "net_tcp_listen_literal_raw") count = 4;
             if (call->callee == "net_tcp_local_port_raw") count = 1;
-            if (call->callee == "net_tcp_close_raw" || call->callee == "net_tcp_accept_raw") count = 2;
+            if (call->callee == "net_tcp_close_raw" || call->callee == "net_tcp_accept_raw" ||
+                call->callee == "net_tcp_wait_ready_raw") count = 2;
             if (call->args.size() != count) error("TCP runtime argument count does not match the ABI");
             for (size_t i = 0; i < call->args.size(); ++i) {
                 auto* value = generate_expr(call->args[i]);
                 if (!value) return nullptr;
-                if (with_string && i == 1) {
+                if (i == string_arg) {
                     if (!is_string_slice(value->getType())) error("TCP runtime requires a byte string");
                     args.push_back(builder->CreateExtractValue(value, 0));
                     args.push_back(builder->CreateExtractValue(value, 1));
@@ -2387,10 +2392,11 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
                     args.push_back(value);
                 }
             }
-            const bool receive = call->callee == "net_tcp_receive_raw";
+            const bool returns_slice = call->callee == "net_tcp_receive_raw" ||
+                call->callee == "net_tcp_wait_ready_raw";
             llvm::Value* out_ptr = nullptr;
             llvm::Value* out_len = nullptr;
-            if (receive) {
+            if (returns_slice) {
                 out_ptr = create_alloca(pty, nullptr, "net.read.ptr");
                 out_len = create_alloca(i32, nullptr, "net.read.len");
                 args.push_back(out_ptr);
@@ -2399,9 +2405,9 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             std::vector<llvm::Type*> signature;
             for (auto* arg : args) signature.push_back(arg->getType());
             auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
-                llvm::FunctionType::get(receive ? void_type : i32, signature, false));
+                llvm::FunctionType::get(returns_slice ? void_type : i32, signature, false));
             auto* native_result = builder->CreateCall(callee, args);
-            if (!receive) return native_result;
+            if (!returns_slice) return native_result;
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 
