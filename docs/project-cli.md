@@ -56,6 +56,18 @@ is an error. Selected tests still run in manifest order. The timeout applies
 to each test executable, not to the compiler, and does not stop the next
 test from running. Omit it or use `0` for no time limit.
 
+Add `--isolate` to run each selected test executable in a fresh, empty
+temporary working directory. Relative runtime files from one test do not
+appear in the next. The runner removes its test directory after success,
+failure, or a `--timeout` deadline. Source files, imports, and expected
+stdout fixtures still resolve against the project. Without the flag the
+executable runs in the project directory as before.
+
+This changes only the working directory. It does not sandbox filesystem,
+network, environment, or child-process access. Use it for trusted tests
+that should not share relative runtime files.
+[Русская документация](ru/project-test-isolation.ru.md).
+
 ## Format source
 
 ```sh

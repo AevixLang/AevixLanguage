@@ -453,7 +453,9 @@ func executeProjectTests(options projectTestOptions) error {
 		failureStage := "build"
 		if err == nil {
 			failureStage = "run"
-			err = runProjectTestWithExpectation(program, project.root, options.timeout, test.expect, test.stdout, testOutput)
+			err = withProjectTestDirectory(project.root, options.isolate, func(dir string) error {
+				return runProjectTestWithExpectation(program, dir, options.timeout, test.expect, test.stdout, testOutput)
+			})
 			_ = os.RemoveAll(filepath.Dir(program))
 		}
 		if err != nil {

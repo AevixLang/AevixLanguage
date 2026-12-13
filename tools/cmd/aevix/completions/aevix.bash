@@ -32,7 +32,7 @@ _aevix_complete() {
             check) options='--project --format' ;;
             run) options='-v --sos --' ;;
             fmt) options='--check --stdin --help' ;;
-            test) options='--filter --timeout --format --help' ;;
+            test) options='--filter --timeout --format --isolate --help' ;;
             workspace) options='list check build test sync' ;;
         esac
     elif [[ $cmd == pkg && $action == cache ]] && (( COMP_CWORD == start+2 )); then
@@ -50,7 +50,7 @@ _aevix_complete() {
             check/*) options='--project --format' ;;
             run/*) options='-v --sos --' ;;
             fmt/*) options='--check --stdin --help' ;;
-            test/*) options='--filter --timeout --format --help' ;;
+            test/*) options='--filter --timeout --format --isolate --help' ;;
             workspace/sync/*) options='--member --locked --offline' ;;
             workspace/*) options='--member' ;;
         esac

@@ -33,7 +33,7 @@ _aevix() {
             check) opts=(--project --format) ;;
             run) opts=(-v --sos --) ;;
             fmt) opts=(--check --stdin --help) ;;
-            test) opts=(--filter --timeout --format --help) ;;
+            test) opts=(--filter --timeout --format --isolate --help) ;;
             workspace) opts=(list check build test sync) ;;
         esac
     elif [[ $cmd == pkg && $action == cache ]] && (( CURRENT == start+2 )); then
@@ -51,7 +51,7 @@ _aevix() {
             check/*) opts=(--project --format) ;;
             run/*) opts=(-v --sos --) ;;
             fmt/*) opts=(--check --stdin --help) ;;
-            test/*) opts=(--filter --timeout --format --help) ;;
+            test/*) opts=(--filter --timeout --format --isolate --help) ;;
             workspace/sync/*) opts=(--member --locked --offline) ;;
             workspace/*) opts=(--member) ;;
         esac
