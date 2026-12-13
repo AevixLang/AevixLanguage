@@ -11,6 +11,7 @@ func report(problem: h.ReaderIssue) {
         case h.ReaderCode.RequestTimeout: { print "request-timeout"; }
         case h.ReaderCode.Io: { print "io-error"; }
         case h.ReaderCode.Truncated: { print "truncated"; }
+        case h.ReaderCode.ResponsePending: { print "unexpected-response-pending"; }
         case h.ReaderCode.InvalidHead: {
             if (problem.head_code == h.HeadCode.HeadLimit) { print "head-limit"; }
             else if (problem.head_code == h.HeadCode.BodyLimit) { print "body-limit"; }
