@@ -187,18 +187,26 @@ struct Param {
     bool is_ref = false;
 };
 
+struct MapKeyPolicy {
+    std::string hash;
+    std::string equal;
+};
+
 struct FuncDecl {
     std::string name;
     std::vector<Param> params;
     std::optional<std::string> return_type;
     std::vector<StmtPtr> body;
     std::vector<std::string> type_parameters = {};
+    std::vector<std::string> map_key_parameters = {};
 };
 
 struct StructDecl {
     std::string name;
     std::vector<StructField> fields;
     std::vector<std::string> type_parameters = {};
+    std::vector<std::string> map_key_parameters = {};
+    std::optional<MapKeyPolicy> map_key_policy = {};
 };
 
 struct StructField {

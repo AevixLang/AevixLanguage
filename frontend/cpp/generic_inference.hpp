@@ -16,13 +16,17 @@ public:
     explicit GenericCallInference(const Program& program) {
         for (const auto& stmt : program.body) {
             if (const auto* f = std::get_if<FuncDecl>(&stmt->node))
-                functions_.emplace(f->name, Function{f->params, f->type_parameters, f->return_type});
+                register_function(*f);
             if (const auto* s = std::get_if<StructDecl>(&stmt->node)) {
                 if (s->type_parameters.empty())
                     for (const auto& field : s->fields) fields_[s->name][field.name] = field.var_type;
             }
         }
         scopes_.emplace_back();
+    }
+
+    void register_function(const FuncDecl& fn) {
+        functions_.emplace(fn.name, Function{fn.params, fn.type_parameters, fn.return_type});
     }
 
     void statement(const StmtPtr& stmt) {

@@ -70,17 +70,55 @@ inline void rename_type(const RenameFn& fn, std::optional<std::string>& name) {
     if (name) rename_type(fn, *name);
 }
 
+struct RenameSite {
+    int line;
+    int col;
+};
+
 // Only ambiguous member receivers consult value bindings. Calls currently
 // have named (not first-class) callees; explicit type positions likewise use
 // the declaration namespace, regardless of names of locals.
 struct RenameScope {
     const RenameScope* parent;
     std::set<std::string> names{};
+    const RenameFn* map_key_calls = nullptr;
+    RenameSite* site = nullptr;
+    RenameSite* active_site() const {
+        for (auto* scope = this; scope; scope = scope->parent)
+            if (scope->site) return scope->site;
+        return nullptr;
+    }
+    std::string map_key_call(const std::string& name) const {
+        for (auto* scope = this; scope; scope = scope->parent)
+            if (scope->map_key_calls) return (*scope->map_key_calls)(name);
+        return "";
+    }
     bool contains(const std::string& name) const {
         for (auto* scope = this; scope; scope = scope->parent)
             if (scope->names.count(name)) return true;
         return false;
     }
+};
+
+// Bind errors to the closest positioned expression or statement while
+// preserving the caller's location across recursively visited children.
+class AtRenameSite {
+public:
+    AtRenameSite(const RenameScope* scope, int line, int col)
+        : site_(scope && line > 0 ? scope->active_site() : nullptr) {
+        if (site_) {
+            saved_ = *site_;
+            *site_ = {line, col};
+        }
+    }
+
+    ~AtRenameSite() {
+        if (site_) *site_ = saved_;
+    }
+
+private:
+    RenameSite* site_;
+    RenameSite saved_{};
 };
 
 inline void add_let_binding(RenameScope& scope, const StmtPtr& stmt) {
@@ -110,7 +148,10 @@ inline void rename_expr_node(ExprVariant& node, const RenameFn& fn, const Rename
         rename_type(fn, n->base_type);
         rename_expr(n->size, fn, scope);
     } else if (auto* c = std::get_if<Call>(&node)) {
-        if (read_applied_type(c->callee)) {
+        const auto key_call = scope ? scope->map_key_call(c->callee) : "";
+        if (!key_call.empty()) {
+            c->callee = key_call;
+        } else if (read_applied_type(c->callee)) {
             rename_type(fn, c->callee);
         } else {
             std::string mapped = fn(c->callee);
@@ -177,12 +218,14 @@ inline void rename_expr_node(ExprVariant& node, const RenameFn& fn, const Rename
 
 inline void rename_expr(ExprPtr& e, const RenameFn& fn, const RenameScope* scope) {
     if (!e) return;
+    const AtRenameSite position(scope, e->line, e->col);
     rename_expr_node(e->node, fn, scope);
 }
 
 inline void rename_stmts(std::vector<StmtPtr>& body, const RenameFn& fn, const RenameScope* scope = nullptr);
 
 inline void rename_stmt(StmtPtr& s, const RenameFn& fn, const RenameScope* scope = nullptr) {
+    const AtRenameSite position(scope, s->line, s->col);
     if (auto* l = std::get_if<Let>(&s->node)) {
         rename_expr(l->value, fn, scope);
         rename_type(fn, l->var_type);
@@ -240,7 +283,18 @@ inline void rename_stmt(StmtPtr& s, const RenameFn& fn, const RenameScope* scope
         // Functions keep their existing independent local scope. Top-level
         // variable names are not function-local binders (even though the
         // import walker encounters their statements in the same vector).
+        RenameFn preserve_key_calls = [&](const std::string& name) -> std::string {
+            for (const auto& parameter : f->map_key_parameters) {
+                if (name != parameter + ".map_hash" && name != parameter + ".map_equal")
+                    continue;
+                const auto bound = scope ? scope->map_key_call(name) : "";
+                return bound.empty() ? name : bound;
+            }
+            return "";
+        };
         RenameScope parameters{nullptr};
+        parameters.map_key_calls = &preserve_key_calls;
+        parameters.site = scope ? scope->active_site() : nullptr;
         for (const auto& p : f->params) parameters.names.insert(p.name);
         rename_stmts(f->body, function_scope, &parameters);
     } else if (auto* st = std::get_if<StructDecl>(&s->node)) {
@@ -252,6 +306,12 @@ inline void rename_stmt(StmtPtr& s, const RenameFn& fn, const RenameScope* scope
             return fn(name);
         };
         for (auto& field : st->fields) rename_type(field_scope, field.var_type);
+        if (st->map_key_policy) {
+            for (auto* witness : {&st->map_key_policy->hash, &st->map_key_policy->equal}) {
+                const auto resolved = fn(*witness);
+                if (!resolved.empty()) *witness = resolved;
+            }
+        }
     } else if (auto* e = std::get_if<EnumDecl>(&s->node)) {
         std::string mapped = fn(e->name);
         if (!mapped.empty()) e->name = mapped;
@@ -272,6 +332,37 @@ inline void rename_stmts(std::vector<StmtPtr>& body, const RenameFn& fn, const R
     }
 }
 
+// Only value-only keys are admitted; a copied key must not retain an
+// alias to storage that a caller can mutate after insertion.
+inline bool map_key_scalar_field(const std::string& name) {
+    static const std::set<std::string> scalars = {
+        "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+        "bool", "float", "f32", "f64",
+    };
+    return scalars.count(name) != 0;
+}
+
+// A witness must be declared in the record's own source module. Validate
+// that before imports or public/private rewrites can introduce other names.
+inline void check_map_key_witness_owners(const Program& program, const std::string& source) {
+    std::set<std::string> local_functions;
+    for (const auto& stmt : program.body) {
+        const auto* function = std::get_if<FuncDecl>(&stmt->node);
+        if (function && function->type_parameters.empty())
+            local_functions.insert(function->name);
+    }
+    for (const auto& stmt : program.body) {
+        const auto* record = std::get_if<StructDecl>(&stmt->node);
+        if (!record || !record->map_key_policy) continue;
+        for (const auto* witness : {&record->map_key_policy->hash, &record->map_key_policy->equal}) {
+            if (!local_functions.count(*witness))
+                throw ImportError("MapKey witness '" + *witness +
+                    "' must be a non-generic function declared in the record's module",
+                    source, stmt->line, stmt->col);
+        }
+    }
+}
+
 // Instantiate explicit applications in the resolved program, then visit the
 // generated bodies in insertion order. Intern before visiting a body so
 // same-type recursion does not generate another specialization.
@@ -281,6 +372,8 @@ inline void materialize_user_generics(Program& program) {
         std::string path;
     };
     std::unordered_map<std::string, Template> templates;
+    std::unordered_map<std::string, Template> functions;
+    std::unordered_map<std::string, const StructDecl*> records;
     std::vector<StmtPtr> body;
     std::vector<std::string> sources;
     std::vector<std::pair<StmtPtr, std::string>> generated;
@@ -289,6 +382,9 @@ inline void materialize_user_generics(Program& program) {
         const auto& stmt = program.body[i];
         const auto* record = std::get_if<StructDecl>(&stmt->node);
         const auto* function = std::get_if<FuncDecl>(&stmt->node);
+        if (function && function->type_parameters.empty())
+            functions.emplace(function->name, Template{stmt, program.sources[i]});
+        if (record && record->type_parameters.empty()) records.emplace(record->name, record);
         const std::string* name = nullptr;
         if (record && !record->type_parameters.empty()) name = &record->name;
         if (function && !function->type_parameters.empty()) name = &function->name;
@@ -301,13 +397,56 @@ inline void materialize_user_generics(Program& program) {
         }
     }
 
+    constexpr auto int_key_hash = "$MapKey$int$hash";
+    constexpr auto int_key_equal = "$MapKey$int$equal";
+    auto exact_witness = [&](const std::string& name, const std::string& key,
+                             std::size_t arity, const std::string& result) {
+        const auto it = functions.find(name);
+        if (it == functions.end()) return false;
+        const auto& fn = std::get<FuncDecl>(it->second.original->node);
+        if (fn.params.size() != arity || fn.return_type != result) return false;
+        return std::all_of(fn.params.begin(), fn.params.end(), [&](const Param& param) {
+            return !param.is_ref && param.var_type == key;
+        });
+    };
+    Program builtin_keys;
     GenericCallInference inference(program);
+    const auto prepare_int_key = [&] {
+        if (!builtin_keys.body.empty()) return;
+        Lexer lexer("func map_hash(key: int): i64 { return to_i64(key); } "
+                    "func map_equal(left: int, right: int): bool { return left == right; }");
+        Parser parser(lexer.tokenize());
+        builtin_keys = parser.parse();
+        std::get<FuncDecl>(builtin_keys.body[0]->node).name = int_key_hash;
+        std::get<FuncDecl>(builtin_keys.body[1]->node).name = int_key_equal;
+        for (const auto& builtin : builtin_keys.body)
+            inference.register_function(std::get<FuncDecl>(builtin->node));
+    };
+    std::set<std::string> seen_witnesses;
+    std::vector<std::pair<StmtPtr, std::string>> witness_clones;
+    auto direct_witness = [&](const std::string& name) -> std::string {
+        if (name.starts_with("$Private$")) return name;
+        // An ordinary source name can be a builtin name in a flat module.
+        // Clone into the compiler namespace to make the dispatch unambiguous.
+        const auto generated_name = "$MapKey$witness$" + name;
+        if (seen_witnesses.insert(generated_name).second) {
+            const auto& original = functions.at(name);
+            auto copy = original.original;
+            detach_ast(copy);
+            auto& decl = std::get<FuncDecl>(copy->node);
+            decl.name = generated_name;
+            inference.register_function(decl);
+            witness_clones.emplace_back(std::move(copy), original.path);
+        }
+        return generated_name;
+    };
     auto visit = [&](StmtPtr stmt, const std::string& source, const GenericOrigin* parent) {
         try {
             inference.statement(stmt);
         } catch (const SourceError& e) {
             throw ImportError(e.what(), source, e.line, e.col);
         }
+        RenameSite site{stmt->line, stmt->col};
         RenameFn intern = [&](const std::string& spelling) -> std::string {
             const auto application = read_applied_type(spelling);
             if (!application || is_builtin_sum(application->kind)) return "";
@@ -326,6 +465,40 @@ inline void materialize_user_generics(Program& program) {
                 fail("wrong number of type arguments for " + application->kind +
                      ": expected " + std::to_string(parameters.size()) + ", got " +
                      std::to_string(application->arguments.size()) + origin_note);
+            std::unordered_map<std::string, MapKeyPolicy> key_policies;
+            const auto& key_parameters = record ? record->map_key_parameters : function->map_key_parameters;
+            const auto fail_bound = [&](const std::string& message) {
+                throw ImportError(message + origin_note,
+                    parent ? parent->use_path : source,
+                    parent ? parent->use_line : site.line,
+                    parent ? parent->use_col : site.col);
+            };
+            for (std::size_t i = 0; i < parameters.size(); ++i) {
+                const auto& parameter = parameters[i];
+                if (std::find(key_parameters.begin(), key_parameters.end(), parameter)
+                        == key_parameters.end()) continue;
+                const auto& key = application->arguments[i];
+                if (key == "int" || key == "i32") {
+                    prepare_int_key();
+                    key_policies.emplace(parameter, MapKeyPolicy{int_key_hash, int_key_equal});
+                    continue;
+                }
+                const auto key_decl = records.find(key);
+                if (key_decl == records.end() || !key_decl->second->map_key_policy)
+                    fail_bound("type '" + key + "' does not implement MapKey for '" + parameter + "'");
+                const auto& fields = key_decl->second->fields;
+                if (fields.empty() || !std::all_of(fields.begin(), fields.end(),
+                        [](const StructField& field) { return map_key_scalar_field(field.var_type); }))
+                    fail_bound("type '" + key + "' is not a flat scalar record required by MapKey");
+                const auto& policy = *key_decl->second->map_key_policy;
+                if (!exact_witness(policy.hash, key, 1, "i64"))
+                    fail_bound("MapKey hash for '" + key + "' must have the by-value signature (" + key + "): i64");
+                if (!exact_witness(policy.equal, key, 2, "bool"))
+                    fail_bound("MapKey equality for '" + key + "' must have the by-value signature (" +
+                               key + ", " + key + "): bool");
+                key_policies.emplace(parameter, MapKeyPolicy{
+                    direct_witness(policy.hash), direct_witness(policy.equal)});
+            }
             BuiltinSum identity{record ? "Record" : "Function", {application->kind}};
             for (const auto& arg : application->arguments) identity.arguments.push_back(arg);
             const auto internal = identity.internal_name();
@@ -335,8 +508,8 @@ inline void materialize_user_generics(Program& program) {
             GenericOrigin context{
                 internal, spelling,
                 parent ? parent->use_path : source,
-                parent ? parent->use_line : stmt->line,
-                parent ? parent->use_col : stmt->col,
+                parent ? parent->use_line : site.line,
+                parent ? parent->use_col : site.col,
                 input.path, input.original->line, input.original->col
             };
             program.generic_origins.push_back(std::move(context));
@@ -349,6 +522,7 @@ inline void materialize_user_generics(Program& program) {
                 auto concrete = *record;
                 concrete.name = internal;
                 concrete.type_parameters.clear();
+                concrete.map_key_parameters.clear();
                 for (auto& field : concrete.fields) {
                     if (read_applied_type(field.var_type)) fail("nested generic record fields are not supported" + origin_note);
                     rename_type(substitute, field.var_type);
@@ -363,20 +537,44 @@ inline void materialize_user_generics(Program& program) {
                 auto& decl = std::get<FuncDecl>(concrete->node);
                 decl.name = internal;
                 decl.type_parameters.clear();
-                rename_stmt(concrete, substitute);
+                RenameFn bind = [&](const std::string& name) -> std::string {
+                    for (const auto& [parameter, policy] : key_policies) {
+                        if (name == parameter + ".map_hash") return policy.hash;
+                        if (name == parameter + ".map_equal") return policy.equal;
+                    }
+                    return "";
+                };
+                RenameScope binding{nullptr};
+                binding.map_key_calls = &bind;
+                rename_stmt(concrete, substitute, &binding);
+                decl.map_key_parameters.clear();
                 generated.emplace_back(std::move(concrete), input.path);
             }
             return internal;
         };
-        rename_stmt(stmt, intern);
+        RenameScope locations{nullptr};
+        locations.site = &site;
+        rename_stmt(stmt, intern, &locations);
     };
     for (std::size_t i = 0; i < body.size(); ++i) visit(body[i], sources[i], nullptr);
-    for (std::size_t i = 0; i < generated.size(); ++i) {
-        auto [stmt, source] = generated[i];
-        const auto parent = program.generic_origins.at(i);
-        visit(stmt, source, &parent);
-        body.push_back(std::move(stmt));
-        sources.push_back(std::move(source));
+    for (std::size_t specialization = 0, witness = 0;
+         specialization < generated.size() || witness < witness_clones.size();) {
+        if (specialization < generated.size()) {
+            auto [stmt, source] = generated[specialization];
+            const auto parent = program.generic_origins.at(specialization++);
+            visit(stmt, source, &parent);
+            body.push_back(std::move(stmt));
+            sources.push_back(std::move(source));
+        } else {
+            auto [stmt, source] = witness_clones[witness++];
+            visit(stmt, source, nullptr);
+            body.push_back(std::move(stmt));
+            sources.push_back(std::move(source));
+        }
+    }
+    for (auto& builtin : builtin_keys.body) {
+        body.push_back(std::move(builtin));
+        sources.push_back(program.sources.front());
     }
     program.body = std::move(body);
     program.sources = std::move(sources);
@@ -591,6 +789,7 @@ private:
 
         Program prog = parse_file(real);
         check_nested_imports(prog, real);
+        check_map_key_witness_owners(prog, real);
 
         std::set<const Stmt*> local_exports;
         for (const auto& stmt : prog.body) {

@@ -475,7 +475,8 @@ private:
         return std::make_shared<Stmt>(Return{value});
     }
 
-    std::vector<std::string> parse_type_parameters(const Token& name) {
+    std::vector<std::string> parse_type_parameters(const Token& name,
+                                                    std::vector<std::string>& map_key_parameters) {
         std::vector<std::string> parameters;
         if (check(TokType::LT)) {
             expect_type_angle(TokType::LT, "expected '<'");
@@ -487,6 +488,13 @@ private:
                     std::find(parameters.begin(), parameters.end(), param.value) != parameters.end())
                     throw SourceError("invalid or duplicate type parameter", param.line, param.col);
                 parameters.push_back(param.value);
+                if (match(TokType::COLON)) {
+                    const auto bound = expect(TokType::IDENT, "expected generic constraint");
+                    if (bound.value != "MapKey")
+                        throw SourceError("unknown generic constraint '" + bound.value + "'",
+                                          bound.line, bound.col);
+                    map_key_parameters.push_back(param.value);
+                }
             } while (match(TokType::COMMA));
             expect_type_angle(TokType::GT, "expected '>' after type parameters");
         }
@@ -496,7 +504,8 @@ private:
     StmtPtr parse_func_decl() {
         advance(); // func
         Token name = expect(TokType::IDENT, "expected function name");
-        auto type_parameters = parse_type_parameters(name);
+        std::vector<std::string> map_key_parameters;
+        auto type_parameters = parse_type_parameters(name, map_key_parameters);
         expect(TokType::LPAREN, "expected '('");
         std::vector<Param> params;
         if (!check(TokType::RPAREN)) {
@@ -512,7 +521,8 @@ private:
         }
         expect(TokType::LBRACE, "expected '{'");
         auto body = parse_block();
-        return std::make_shared<Stmt>(FuncDecl{name.value, params, ret_type, body, type_parameters});
+        return std::make_shared<Stmt>(FuncDecl{name.value, params, ret_type, body, type_parameters,
+                                               map_key_parameters});
     }
 
     Param parse_param() {
@@ -531,7 +541,24 @@ private:
     StmtPtr parse_struct_decl() {
         advance(); // struct
         Token name = expect(TokType::IDENT, "expected struct name");
-        auto parameters = parse_type_parameters(name);
+        std::vector<std::string> map_key_parameters;
+        auto parameters = parse_type_parameters(name, map_key_parameters);
+        std::optional<MapKeyPolicy> map_key_policy;
+        if (peek().type == TokType::IDENT && peek().value == "implements") {
+            const auto marker = advance();
+            if (!parameters.empty())
+                throw SourceError("MapKey policies require a concrete record", marker.line, marker.col);
+            const auto bound = expect(TokType::IDENT, "expected MapKey after 'implements'");
+            if (bound.value != "MapKey")
+                throw SourceError("unknown implementation contract '" + bound.value + "'",
+                                  bound.line, bound.col);
+            expect(TokType::LPAREN, "expected '(' before MapKey witnesses");
+            const auto hash = expect(TokType::IDENT, "expected local MapKey hash function");
+            expect(TokType::COMMA, "expected ',' between MapKey witnesses");
+            const auto equal = expect(TokType::IDENT, "expected local MapKey equality function");
+            expect(TokType::RPAREN, "expected ')' after MapKey witnesses");
+            map_key_policy = MapKeyPolicy{hash.value, equal.value};
+        }
         expect(TokType::LBRACE, "expected '{'");
         std::vector<StructField> fields;
         if (!check(TokType::RBRACE)) {
@@ -542,7 +569,8 @@ private:
             }
         }
         expect(TokType::RBRACE, "expected '}'");
-        return std::make_shared<Stmt>(StructDecl{name.value, fields, parameters});
+        return std::make_shared<Stmt>(StructDecl{name.value, fields, parameters,
+                                                 map_key_parameters, map_key_policy});
     }
 
     StructField parse_struct_field() {
