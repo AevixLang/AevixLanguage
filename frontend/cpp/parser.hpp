@@ -101,23 +101,34 @@ private:
         BuiltinSum sum{kind, {parse_type_name(false, kind == "Result")}};
         if (kind == "Result") {
             expect(TokType::COMMA, "Result takes two type arguments: Result<T,E>");
-            sum.arguments.push_back(parse_type_name(false));
+            // Admit one record application; the concrete payload rules still
+            // apply after specialization, just as for non-generic records.
+            sum.arguments.push_back(parse_type_name(false, false, true));
         }
         expect_type_angle(TokType::GT, "expected '>' after type arguments");
         return sum.spelling();
     }
 
-    bool looks_like_type_suffix(std::size_t at, TokType following, bool nested_option = false) const {
+    bool looks_like_type_suffix(std::size_t at, TokType following, bool result_payloads = false) const {
         if (at >= tokens.size() || tokens[at].type != TokType::LT) return false;
         // A constructor or pattern needs the dot immediately after the type
         // arguments. Without it, '<' remains the ordinary comparison token.
         unsigned level = 0;
+        unsigned separators = 0;
         for (std::size_t i = at + 1; i + 1 < tokens.size(); ++i) {
             switch (tokens[i].type) {
-                case TokType::LT:
-                    if (!nested_option || level || i != at + 2 || tokens[i - 1].value != "Option")
-                        return false;
+                case TokType::LT: {
+                    if (!result_payloads || level) return false;
+                    const auto& prior = tokens[i - 1];
+                    const bool option_success = separators == 0 && i == at + 2 && prior.value == "Option";
+                    const bool record_error = separators == 1 && prior.type == TokType::IDENT &&
+                        !is_builtin_sum(prior.value);
+                    if (!option_success && !record_error) return false;
                     ++level;
+                    break;
+                }
+                case TokType::COMMA:
+                    if (level == 0) ++separators;
                     break;
                 case TokType::GT:
                     if (level == 0) return tokens[i + 1].type == following;
@@ -125,7 +136,7 @@ private:
                     break;
                 case TokType::LBRACKET: case TokType::RBRACKET:
                 case TokType::NUMBER: case TokType::IDENT:
-                case TokType::COMMA: case TokType::DOT:
+                case TokType::DOT:
                 case TokType::T_INT: case TokType::T_FLOAT: case TokType::T_BOOL:
                 case TokType::T_STRING: case TokType::T_I8: case TokType::T_I16:
                 case TokType::T_I32: case TokType::T_I64: case TokType::T_U8:
@@ -150,7 +161,8 @@ private:
         return application.spelling();
     }
 
-    std::string parse_type_name(bool allow_sum = true, bool allow_option = false) {
+    std::string parse_type_name(bool allow_sum = true, bool allow_option = false,
+                                bool allow_record_application = false) {
         std::string name;
         if (is_type_keyword(peek().type)) {
             name = advance().value;
@@ -168,7 +180,7 @@ private:
                 name += "." + expect(TokType::IDENT, "expected type name after '.'").value;
             }
             if (check(TokType::LT)) {
-                if (!allow_sum)
+                if (!allow_sum && !allow_record_application)
                     throw SourceError("nested generic type arguments are not supported", peek().line, peek().col);
                 return parse_record_application(name);
             }

@@ -1,0 +1,9 @@
+// Wrap a failure at a boundary without erasing its original type.
+pub struct ContextError<E> { context: string, cause: E }
+
+pub func with_context<T,E>(actual: Result<T,E>, context: string): Result<T,ContextError<E>> {
+    return match (actual) {
+        case Result.Ok(value) => Result<T,ContextError<E>>.Ok(value),
+        case Result.Err(cause) => Result<T,ContextError<E>>.Err(ContextError<E> { context, cause })
+    };
+}
