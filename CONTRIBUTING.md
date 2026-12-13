@@ -85,8 +85,11 @@ messages or Russian in regular commit subjects.
 git switch dev
 aevix selftest                              # everything must be green
 
+reviewed_dev=$(git rev-parse dev)
 git switch main
-git merge --no-ff dev -m "release 0.x.x: short summary"
+previous_main=$(git rev-parse HEAD)
+git merge --no-ff "$reviewed_dev" -m "release 0.x.x: short summary"
+tools/distribution/check_release_merge.sh HEAD "$previous_main" "$reviewed_dev"
 git tag -a v0.x.x -m "release 0.x.x"
 git push origin main --tags
 ```
