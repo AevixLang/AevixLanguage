@@ -1,0 +1,53 @@
+import "std:json" as _jc_json;
+
+pub enum JsonCode { None, Syntax, Missing, Null, WrongKind, Unknown, Duplicate, InvalidInteger, IntegerRange, InvalidString, Limit }
+pub struct JsonIssue { code: JsonCode, offset: int, path: string }
+struct _jc_Output { bytes: u8[], used: int }
+
+func _jc_ok(): JsonIssue { return JsonIssue { JsonCode.None, -1, "" }; }
+func _jc_child(path: string, key: string): string { return path + "." + key; }
+func _jc_element(path: string, index: int): string { return path + "[" + to_str(index) + "]"; }
+
+func _jc_unknown(doc: string, key: _jc_json.JsonSpan, path: string): string {
+    if (key.end - key.start > 386) { return path + "[<long key>]"; }
+    let label = _jc_json.json_as_string(doc, key);
+    if (len(label.value) > 64) { return path + "[<long key>]"; }
+    let safe = _jc_json.json_quote(label.value);
+    return path + "[" + safe.value + "]";
+}
+
+func _jc_kind(span: _jc_json.JsonSpan, kind: int, path: string): JsonIssue {
+    if (span.kind == 6) { return JsonIssue { JsonCode.Null, span.start, path }; }
+    if (span.kind != kind) { return JsonIssue { JsonCode.WrongKind, span.start, path }; }
+    return _jc_ok();
+}
+
+func _jc_integer_error(doc: string, span: _jc_json.JsonSpan, path: string): JsonIssue {
+    let at = span.start;
+    while (at < span.end) {
+        let c = byte_at(doc, at);
+        if (c == 46 || c == 69 || c == 101) {
+            return JsonIssue { JsonCode.InvalidInteger, at, path };
+        }
+        at += 1;
+    }
+    return JsonIssue { JsonCode.IntegerRange, span.start, path };
+}
+
+func _jc_put(out: ref _jc_Output, part: string): bool {
+    let n = len(part);
+    if (n > 1048576 - out.used) { return false; }
+    let needed = out.used + n;
+    if (needed > len(out.bytes)) {
+        let capacity = len(out.bytes);
+        while (capacity < needed) { capacity *= 2; }
+        let grown = new u8[capacity];
+        let k = 0;
+        while (k < out.used) { grown[k] = out.bytes[k]; k += 1; }
+        out.bytes = grown;
+    }
+    let i = 0;
+    while (i < n) { out.bytes[out.used + i] = to_u8(byte_at(part, i)); i += 1; }
+    out.used = needed;
+    return true;
+}

@@ -76,7 +76,8 @@ static int aevix_net_configure(int fd) {
 
 static int64_t aevix_net_monotonic_ms(void) {
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) return -1;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0 || ts.tv_sec < 0 ||
+        (uint64_t)ts.tv_sec > (INT64_MAX - 999) / 1000) return -1;
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
@@ -98,6 +99,112 @@ static int aevix_net_wait_until(int fd, short events, int64_t deadline) {
         if (rc == 0) return NET_TIMEOUT;
         if (errno != EINTR) return NET_IO;
     }
+}
+
+enum { NET_WATCH_BYTES = 6, NET_WATCH_READ = 1, NET_WATCH_WRITE = 2,
+       NET_READY_READ = 1, NET_READY_WRITE = 2, NET_READY_HANGUP = 4,
+       NET_READY_ERROR = 8 };
+
+static int aevix_net_poll_snapshot(struct pollfd *snapshot, int count,
+                                   int timeout_ms, int64_t deadline) {
+    for (;;) {
+        int delay = 0;
+        if (timeout_ms) {
+            int64_t now = aevix_net_monotonic_ms();
+            if (now < 0) return NET_IO;
+            if (now >= deadline) return 0;
+            delay = (int)(deadline - now);
+        }
+        int rc = poll(snapshot, (nfds_t)count, delay);
+        if (rc >= 0) return rc;
+        if (errno != EINTR || !timeout_ms) return NET_IO;
+    }
+}
+
+static int aevix_net_watch_snapshot(const int32_t *tokens, const uint8_t *kinds,
+                                    struct pollfd *snapshot, int count) {
+    if (pthread_mutex_lock(&aevix_net_table_lock) != 0) return NET_IO;
+    int status = 0;
+    for (int i = 0; i < count; ++i) {
+        struct aevix_net_slot *slot = aevix_net_lookup(tokens[i], kinds[i]);
+        if (!slot) { status = NET_INVALID; break; }
+        /* Pin the original file description without holding the table lock
+         * across poll. Never wait on an fd number that could be recycled. */
+        snapshot[i].fd = fcntl(slot->fd, F_DUPFD_CLOEXEC, 0);
+        if (snapshot[i].fd < 0) { status = NET_IO; break; }
+    }
+    pthread_mutex_unlock(&aevix_net_table_lock);
+    return status;
+}
+
+static int aevix_net_watch_revalidate(const int32_t *tokens, const uint8_t *kinds, int count) {
+    if (pthread_mutex_lock(&aevix_net_table_lock) != 0) return NET_IO;
+    int status = 0;
+    for (int i = 0; i < count; ++i) {
+        if (!aevix_net_lookup(tokens[i], kinds[i])) { status = NET_INVALID; break; }
+    }
+    pthread_mutex_unlock(&aevix_net_table_lock);
+    return status;
+}
+
+/* On success the output holds one readiness byte per request in source
+ * order. On any failure none of the caller's output bytes are changed. */
+static int aevix_net_wait_ready(const uint8_t *input, int length, int timeout_ms, uint8_t *output) {
+    if (!input || !output || timeout_ms < 0 || timeout_ms > 600000 ||
+        length < NET_WATCH_BYTES || length > NET_SLOTS * NET_WATCH_BYTES ||
+        length % NET_WATCH_BYTES) return NET_INVALID;
+    int64_t deadline = timeout_ms ? aevix_net_deadline_after(timeout_ms) : 0;
+    if (deadline < 0) return NET_IO;
+    const int count = length / NET_WATCH_BYTES;
+    struct pollfd snapshot[NET_SLOTS];
+    int32_t tokens[NET_SLOTS];
+    uint8_t kinds[NET_SLOTS];
+    uint8_t seen[NET_SLOTS] = {0};
+    for (int i = 0; i < count; ++i) {
+        const uint8_t *p = input + i * NET_WATCH_BYTES;
+        uint32_t token = (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+                         (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        unsigned kind = p[4], interest = p[5];
+        if (!token || token > INT32_MAX || (kind != NET_LISTENER && kind != NET_CONNECTION) ||
+            !interest || (interest & ~(NET_WATCH_READ | NET_WATCH_WRITE)) ||
+            (kind == NET_LISTENER && interest != NET_WATCH_READ)) return NET_INVALID;
+        unsigned index = (token - 1) % NET_SLOTS;
+        if (seen[index]) return NET_INVALID;
+        seen[index] = 1;
+        tokens[i] = (int32_t)token;
+        kinds[i] = (uint8_t)kind;
+        short events = 0;
+        if (interest & NET_WATCH_READ) events |= POLLIN;
+        if (interest & NET_WATCH_WRITE) events |= POLLOUT;
+#ifdef POLLRDHUP
+        if (kind == NET_CONNECTION && (interest & NET_WATCH_READ)) events |= POLLRDHUP;
+#endif
+        snapshot[i] = (struct pollfd){ -1, events, 0 };
+    }
+    int status = aevix_net_watch_snapshot(tokens, kinds, snapshot, count);
+    int available = 0;
+    if (!status) {
+        available = aevix_net_poll_snapshot(snapshot, count, timeout_ms, deadline);
+        if (available < 0) status = available;
+        else status = aevix_net_watch_revalidate(tokens, kinds, count);
+    }
+    for (int i = 0; i < count; ++i) {
+        if (snapshot[i].fd >= 0) close(snapshot[i].fd);
+    }
+    if (status) return status;
+    for (int i = 0; i < count; ++i) {
+        short ready = available ? snapshot[i].revents : 0;
+        uint8_t event = 0;
+        if ((snapshot[i].events & POLLIN) && (ready & POLLIN)) event |= NET_READY_READ;
+        if ((snapshot[i].events & POLLOUT) && (ready & POLLOUT)) event |= NET_READY_WRITE;
+        if (ready & POLLHUP) event |= NET_READY_HANGUP;
+#ifdef POLLRDHUP
+        if (ready & POLLRDHUP) event |= NET_READY_HANGUP;
+#endif
+        if (ready & (POLLERR | POLLNVAL)) event |= NET_READY_ERROR;
+        output[i] = event;
+    }
+    return count;
 }
 
 union aevix_net_address {
@@ -286,4 +393,26 @@ void __aevix_net_tcp_receive_raw(int token, int wanted, int timeout,
     free(chunk);
     *out_ptr = blob;
     *out_len = length + 1;
+}
+
+
+// One status byte, followed on success by one event mask per watch.
+void __aevix_net_tcp_wait_ready_raw(const uint8_t *input, int32_t len, int32_t timeout_ms,
+                                    uint8_t **out_ptr, int32_t *out_len) {
+#if defined(_WIN32)
+    (void)input; (void)len; (void)timeout_ms;
+    uint8_t *blob = __aevix_alloc(1);
+    blob[0] = 5;
+    *out_ptr = blob;
+    *out_len = 1;
+#else
+    uint8_t events[NET_SLOTS];
+    int rc = aevix_net_wait_ready(input, len, timeout_ms, events);
+    int count = rc >= 0 ? rc : 0;
+    uint8_t *blob = __aevix_alloc(count + 1);
+    blob[0] = rc >= 0 ? 0 : (uint8_t)-rc;
+    if (count) memcpy(blob + 1, events, (size_t)count);
+    *out_ptr = blob;
+    *out_len = count + 1;
+#endif
 }

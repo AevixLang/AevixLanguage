@@ -460,11 +460,14 @@ private:
             {"write",  "bool"},
             {"input",  "string"},
             {"task_pair_i64", "int"},
-            {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"}, {"task_pool_close", "int"},
+            {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"},
+            {"task_wait_i64_for", "int"}, {"task_pool_close", "int"},
+            {"task_submit_cooperative_i64", "int"}, {"task_request_cancel", "int"}, {"task_cancel_pending", "bool"},
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"entropy_bytes_raw", "string"},
+            {"sqlite_call_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
@@ -478,6 +481,7 @@ private:
             {"net_tcp_accept_raw", "int"},
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
+            {"net_tcp_wait_ready_raw", "string"},
             {"net_tcp_send_raw", "int"},
             {"tls_context_raw", "int"},
             {"tls_context_close_raw", "int"},
@@ -1188,6 +1192,11 @@ std::string Checker::check_call(Call* c) {
             return type;
         }
     }
+    if (c->callee=="task_cancel_pending") {
+        if (!c->args.empty() || !c->explicit_ref_args.empty())
+            error("task_cancel_pending takes no arguments", c->line,c->col);
+        return "bool";
+    }
     if (auto signature=aevix_task_policy::pool_args(c->callee); !signature.empty()) {
         using A = aevix_task_policy::PoolArg;
         std::vector<size_t> refs;
@@ -1200,12 +1209,12 @@ std::string Checker::check_call(Call* c) {
         for (size_t i=0;i<signature.size();++i) {
             const auto* arg=c->args[i].get();
             const auto* name=dynamic_cast<const Variable*>(arg);
-            if (signature[i]==A::worker) {
+            if (signature[i]==A::worker || signature[i]==A::cooperative_worker) {
                 const FuncDecl* worker=nullptr;
                 if(name) for(const auto& stmt:program_.body)
                     if(stmt->kind==Stmt::Kind::FuncDecl && stmt->func_decl->name==name->name)
                         worker=stmt->func_decl.get();
-                if(!worker || !aevix_task_policy::admits(*worker))
+                if(!worker || !aevix_task_policy::admits(*worker,signature[i]==A::cooperative_worker))
                     error(c->callee+" worker must be an eligible local scalar i64(i64) function",arg->line,arg->col);
             } else {
                 const auto type=infer(c->args[i].get());
@@ -1355,6 +1364,7 @@ std::string Checker::check_call(Call* c) {
             else if (name == "net_tcp_accept_raw") { count = 2; }
             else if (name == "net_tcp_close_raw") { count = 2; }
             else if (name == "net_tcp_receive_raw") { count = 3; }
+            else if (name == "net_tcp_wait_ready_raw") { count = 2; string_arg = 0; }
             else if (name == "net_tcp_send_raw") { count = 3; string_arg = 1; }
             if (c->args.size() != count) {
                 error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
@@ -1448,6 +1458,18 @@ std::string Checker::check_call(Call* c) {
                 const auto type = infer(c->args[0].get());
                 if (type != "int" && type != "i32")
                     error(name + "() count must be int or i32", c->line, c->col);
+            }
+            return bi->second;
+        }
+        if (name == "sqlite_call_raw") {
+            if (c->args.size() != 5 || !c->explicit_ref_args.empty()) {
+                error("sqlite_call_raw expects int, int, int, i64, string", c->line, c->col);
+                return bi->second;
+            }
+            for (std::size_t i = 0; i < c->args.size(); ++i) {
+                const auto type = infer(c->args[i].get());
+                if (i < 3 ? (type != "int" && type != "i32") : (i == 3 ? type != "i64" : type != "string"))
+                    error("sqlite_call_raw argument type does not match the ABI", c->line, c->col);
             }
             return bi->second;
         }
@@ -2067,6 +2089,9 @@ void Checker::check_stmt(Stmt& s) {
     case Stmt::Kind::CallStmt:
         if (s.call_stmt && aevix_builtin_sum::is_kind(check_call(s.call_stmt.get()), "Result"))
             error("unused Result: match it or return it explicitly", s.line, s.col);
+        break;
+    case Stmt::Kind::PropagateStmt:
+        if (s.propagate_stmt) infer(s.propagate_stmt.get());
         break;
     case Stmt::Kind::StructDecl:
         break; // collected in pass 1

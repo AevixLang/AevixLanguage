@@ -58,7 +58,8 @@ bool hot_bounds_read(const Expr* expr) {
     return false;
 }
 
-unsigned hot_bounds_limit(const For& loop) {
+unsigned hot_bounds_limit(const For& loop, bool& counted) {
+    counted = false;
     if (!loop.init || loop.init->kind != Stmt::Kind::Let || !loop.body
         || !loop.step || loop.step->kind != Stmt::Kind::Assign || !loop.step->assign_stmt) return 0;
     const auto& init = loop.init->let;
@@ -77,6 +78,7 @@ unsigned hot_bounds_limit(const For& loop) {
     const auto* one = dynamic_cast<const Number*>(step.value.get());
     if (!target || target->name != init.name || step.op != "+=" || !one || one->value != 1) return 0;
 
+    counted = true;
     for (const auto& stmt : loop.body->body) {
         // Only straight-line assignments. No calls, shadowing, control flow,
         // defers, or lvalues that can alias the fresh scalar counter slot.
@@ -1226,13 +1228,16 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"math_sadd_overflow_raw", "bool"}, {"math_smul_overflow_raw", "bool"},
             {"math_fma_raw", "float"},
             {"task_pair_i64", "int"},
-            {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"}, {"task_pool_close", "int"},
+            {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"},
+            {"task_wait_i64_for", "int"}, {"task_pool_close", "int"},
+            {"task_submit_cooperative_i64", "int"}, {"task_request_cancel", "int"}, {"task_cancel_pending", "bool"},
             {"len", "int"}, {"argc", "int"}, {"arg", "string"}, {"read", "string"},
             {"arena_epoch_id", "i64"},
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"entropy_bytes_raw", "string"},
+            {"sqlite_call_raw", "string"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
             {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
             {"process_capture_raw", "string"},
@@ -1246,6 +1251,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"net_tcp_accept_raw", "int"},
             {"net_tcp_close_raw", "int"},
             {"net_tcp_receive_raw", "string"},
+            {"net_tcp_wait_ready_raw", "string"},
             {"net_tcp_send_raw", "int"},
             {"tls_context_raw", "int"},
             {"tls_context_close_raw", "int"},
@@ -2362,22 +2368,26 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             call->callee == "net_tcp_accept_raw" ||
             call->callee == "net_tcp_close_raw" ||
             call->callee == "net_tcp_receive_raw" ||
+            call->callee == "net_tcp_wait_ready_raw" ||
             call->callee == "net_tcp_send_raw") {
             auto* pty = llvm::PointerType::getUnqual(*context);
             auto* i32 = builder->getInt32Ty();
             auto* void_type = builder->getVoidTy();
             std::vector<llvm::Value*> args;
-            const bool with_string = call->callee == "net_tcp_connect_literal_raw" ||
-                call->callee == "net_tcp_listen_literal_raw" || call->callee == "net_tcp_send_raw";
+            size_t string_arg = static_cast<size_t>(-1);
+            if (call->callee == "net_tcp_connect_literal_raw" ||
+                call->callee == "net_tcp_listen_literal_raw" || call->callee == "net_tcp_send_raw") string_arg = 1;
+            if (call->callee == "net_tcp_wait_ready_raw") string_arg = 0;
             size_t count = 3;
             if (call->callee == "net_tcp_connect_literal_raw" || call->callee == "net_tcp_listen_literal_raw") count = 4;
             if (call->callee == "net_tcp_local_port_raw") count = 1;
-            if (call->callee == "net_tcp_close_raw" || call->callee == "net_tcp_accept_raw") count = 2;
+            if (call->callee == "net_tcp_close_raw" || call->callee == "net_tcp_accept_raw" ||
+                call->callee == "net_tcp_wait_ready_raw") count = 2;
             if (call->args.size() != count) error("TCP runtime argument count does not match the ABI");
             for (size_t i = 0; i < call->args.size(); ++i) {
                 auto* value = generate_expr(call->args[i]);
                 if (!value) return nullptr;
-                if (with_string && i == 1) {
+                if (i == string_arg) {
                     if (!is_string_slice(value->getType())) error("TCP runtime requires a byte string");
                     args.push_back(builder->CreateExtractValue(value, 0));
                     args.push_back(builder->CreateExtractValue(value, 1));
@@ -2386,10 +2396,11 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
                     args.push_back(value);
                 }
             }
-            const bool receive = call->callee == "net_tcp_receive_raw";
+            const bool returns_slice = call->callee == "net_tcp_receive_raw" ||
+                call->callee == "net_tcp_wait_ready_raw";
             llvm::Value* out_ptr = nullptr;
             llvm::Value* out_len = nullptr;
-            if (receive) {
+            if (returns_slice) {
                 out_ptr = create_alloca(pty, nullptr, "net.read.ptr");
                 out_len = create_alloca(i32, nullptr, "net.read.len");
                 args.push_back(out_ptr);
@@ -2398,9 +2409,9 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             std::vector<llvm::Type*> signature;
             for (auto* arg : args) signature.push_back(arg->getType());
             auto callee = module->getOrInsertFunction("__aevix_" + call->callee,
-                llvm::FunctionType::get(receive ? void_type : i32, signature, false));
+                llvm::FunctionType::get(returns_slice ? void_type : i32, signature, false));
             auto* native_result = builder->CreateCall(callee, args);
-            if (!receive) return native_result;
+            if (!returns_slice) return native_result;
             return make_string_slice(builder->CreateLoad(pty, out_ptr), builder->CreateLoad(i32, out_len));
         }
 
@@ -2562,6 +2573,34 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             builder->CreateCall(read, {count, data, length});
             return make_string_slice(builder->CreateLoad(ptr, data),
                                      builder->CreateLoad(i32, length));
+        }
+
+        if (call->callee == "sqlite_call_raw") {
+            if (call->args.size() != 5 || !call->explicit_ref_args.empty()) error("SQLite call has invalid arity");
+            auto* pty = builder->getPtrTy();
+            auto* i32 = builder->getInt32Ty();
+            auto* i64 = builder->getInt64Ty();
+            std::vector<llvm::Value*> args;
+            for (std::size_t i = 0; i < 5; ++i) {
+                auto* value = generate_expr(call->args[i]);
+                if (!value) return nullptr;
+                if (i == 4) {
+                    if (!is_string_slice(value->getType())) error("SQLite ABI requires a string input");
+                    args.push_back(builder->CreateExtractValue(value, 0));
+                    args.push_back(builder->CreateExtractValue(value, 1));
+                } else {
+                    if (value->getType() != (i == 3 ? i64 : i32)) error("SQLite ABI argument has the wrong width");
+                    args.push_back(value);
+                }
+            }
+            auto* out = create_alloca(pty, nullptr, "sqlite.result.ptr");
+            auto* length = create_alloca(i32, nullptr, "sqlite.result.size");
+            args.push_back(out);
+            args.push_back(length);
+            auto callee = module->getOrInsertFunction("__aevix_sqlite_call_raw",
+                llvm::FunctionType::get(builder->getVoidTy(), {i32,i32,i32,i64,pty,i32,pty,pty}, false));
+            builder->CreateCall(callee, args);
+            return make_string_slice(builder->CreateLoad(pty, out), builder->CreateLoad(i32, length));
         }
 
         if (call->callee == "tls_context_raw" || call->callee == "tls_context_close_raw" ||
@@ -3172,6 +3211,12 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             error("abs() requires an int or float");
         }
 
+        if (call->callee=="task_cancel_pending") {
+            if (!call->args.empty() || !call->explicit_ref_args.empty()) error("task_cancel_pending takes no arguments");
+            auto* i32=builder->getInt32Ty();
+            auto poll=module->getOrInsertFunction("__aevix_task_cancel_pending",llvm::FunctionType::get(i32,false));
+            return builder->CreateICmpNE(builder->CreateCall(poll),builder->getInt32(0),"task.cancel.pending");
+        }
         if (auto signature=aevix_task_policy::pool_args(call->callee); !signature.empty()) {
             using A = aevix_task_policy::PoolArg;
             std::vector<size_t> refs;
@@ -3188,8 +3233,9 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
                 llvm::Value* value=nullptr;
                 llvm::Type* type=nullptr;
                 const auto* var=dynamic_cast<const Variable*>(call->args[i].get());
-                if(signature[i]==A::worker) {
-                    if(!var || !scalar_task_functions_.count(var->name))
+                if(signature[i]==A::worker || signature[i]==A::cooperative_worker) {
+                    const auto& eligible=signature[i]==A::worker ? scalar_task_functions_ : cooperative_task_functions_;
+                    if(!var || !eligible.count(var->name))
                         error("ineligible "+call->callee+" worker");
                     type=ptr;
                     value=functions.at(var->name);
@@ -3929,10 +3975,19 @@ llvm::Value* CodeGenerator::let_slot(llvm::Type* ty, const llvm::Twine& name) {
     return hot_alloca(ty, nullptr, name);
 }
 
-void CodeGenerator::attach_hot_loop_metadata(llvm::Instruction* br, bool force) {
+void CodeGenerator::attach_hot_loop_metadata(llvm::Instruction* br, bool force,
+                                              LoopHintFallback fallback) {
     if (!br) return;
     if (!force && hot_depth_ == 0) {
-        if (sos_report_) ++sos_summary_.loop_hints_withheld;
+        if (sos_report_) {
+            ++sos_summary_.loop_hints_withheld;
+            switch (fallback) {
+                case LoopHintFallback::OtherLoop: ++sos_summary_.loop_hint_other_loop; break;
+                case LoopHintFallback::CountUnproven: ++sos_summary_.loop_hint_count_unproven; break;
+                case LoopHintFallback::BodyUnproven: ++sos_summary_.loop_hint_body_unproven; break;
+                case LoopHintFallback::ShortTrip: ++sos_summary_.loop_hint_short_trip; break;
+            }
+        }
         return;
     }
     // Build !llvm.loop metadata that enables vectorization and unrolling.
@@ -4708,7 +4763,8 @@ void CodeGenerator::generate_for(const For& f) {
     // For ordinary loops request LLVM hints only for the conservative counted
     // scalar shape we know how to inspect. Calls, runtime bounds, for-in and
     // while loops leave the cost model alone unless the user wrote hot.
-    const auto limit = sos_mode_ ? hot_bounds_limit(f) : 0;
+    bool counted = false;
+    const auto limit = sos_mode_ ? hot_bounds_limit(f, counted) : 0;
     if (sos_mode_ && hot_depth_ > 0) {
         bool proven = false;
         if (limit) {
@@ -4731,7 +4787,9 @@ void CodeGenerator::generate_for(const For& f) {
     if (f.step) generate_stmt(f.step);
     if (!block_has_terminator(builder->GetInsertBlock())) {
         auto* br = builder->CreateBr(cond_block);
-        attach_hot_loop_metadata(br, limit >= 4);
+        const auto fallback = limit ? LoopHintFallback::ShortTrip :
+            (counted ? LoopHintFallback::BodyUnproven : LoopHintFallback::CountUnproven);
+        attach_hot_loop_metadata(br, limit >= 4, fallback);
     }
 
     func->insert(func->end(), merge_block);
@@ -5064,6 +5122,7 @@ void CodeGenerator::generate_stmt(const std::shared_ptr<Stmt>& stmt) {
         case Stmt::Kind::Assign:   if (stmt->assign_stmt) generate_assign(*stmt->assign_stmt); break;
         case Stmt::Kind::FuncDecl: generate_func_decl(*stmt->func_decl); break;
         case Stmt::Kind::CallStmt: if (stmt->call_stmt) generate_expr(stmt->call_stmt); break;
+        case Stmt::Kind::PropagateStmt: if (stmt->propagate_stmt) generate_expr(stmt->propagate_stmt); break;
         case Stmt::Kind::Defer: if (stmt->deferred_call) generate_defer(*stmt->deferred_call); break;
         case Stmt::Kind::StructDecl: break; // already registered in pass 1
         case Stmt::Kind::EnumDecl:   break; // already registered in pass 1
@@ -5096,6 +5155,10 @@ void CodeGenerator::print_sos_report() const {
               << ",\"epoch_scratch_frame_budget\":" << s.scratch_budget
               << ",\"context_dynamic_selector\":" << s.context_dynamic
               << ",\"context_variant_budget\":" << s.context_budget
+              << "},\"loop_hint_reasons\":{\"other_loop\":" << s.loop_hint_other_loop
+              << ",\"count_unproven\":" << s.loop_hint_count_unproven
+              << ",\"body_unproven\":" << s.loop_hint_body_unproven
+              << ",\"short_trip\":" << s.loop_hint_short_trip
               << "}}\n";
 }
 
@@ -5163,6 +5226,7 @@ void CodeGenerator::generate_program(const Program& program,
         if (stmt->kind == Stmt::Kind::FuncDecl && stmt->func_decl) {
             declare_func(*stmt->func_decl);
             if (aevix_task_policy::admits(*stmt->func_decl)) scalar_task_functions_.insert(stmt->func_decl->name);
+            if (aevix_task_policy::admits(*stmt->func_decl,true)) cooperative_task_functions_.insert(stmt->func_decl->name);
         }
     }
     for (const auto& declaration : native) {

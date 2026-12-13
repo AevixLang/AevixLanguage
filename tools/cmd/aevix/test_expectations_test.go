@@ -42,3 +42,57 @@ func TestProjectTestOutputIsBounded(t *testing.T) {
 			n, sink.buffer.Len(), sink.overflow, err)
 	}
 }
+
+func TestProjectTestStdoutMismatch(t *testing.T) {
+	tests := []struct {
+		name, expected, actual, message, excerpt string
+	}{
+		{
+			"text", "first\nvalue: green\n", "first\nvalue: blue\n",
+			`stdout differs at byte 14 (got 18 bytes; "gold.bin" has 19 bytes)`,
+			"  line 2, byte column 8 (first difference)\n  context: \"value: \"\n  - want: \"g\" \"reen\\n\"\n  + got:  \"b\" \"lue\\n\"\n",
+		},
+		{
+			"missing newline", "hello\n", "hello",
+			`stdout differs at byte 6 (got 5 bytes; "gold.bin" has 6 bytes)`,
+			"  line 1, byte column 6 (first difference)\n  context: \"hello\"\n  - want: \"\\n\"\n  + got:  <EOF>\n",
+		},
+		{
+			"extra line after EOF", "hello\n", "hello\n!",
+			`stdout differs at byte 7 (got 7 bytes; "gold.bin" has 6 bytes)`,
+			"  line 2, byte column 1 (first difference)\n  - want: <EOF>\n  + got:  \"!\"\n",
+		},
+		{
+			"binary", "кот: \x00\xff", "кот: \x1b\xfe",
+			`stdout differs at byte 9 (got 10 bytes; "gold.bin" has 10 bytes)`,
+			"  line 1, byte column 9 (first difference)\n  context: \"кот: \"\n  - want: \"\\x00\" \"\\xff\"\n  + got:  \"\\x1b\" \"\\xfe\"\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := compareProjectTestStdout("gold.bin", []byte(tc.expected), []byte(tc.actual))
+			mismatch, ok := err.(*projectTestStdoutMismatch)
+			if !ok || mismatch.Error() != tc.message || mismatch.excerpt != tc.excerpt {
+				t.Fatalf("unexpected mismatch: %#v", err)
+			}
+		})
+	}
+	if err := compareProjectTestStdout("gold.bin", []byte{0, 0xff}, []byte{0, 0xff}); err != nil {
+		t.Fatalf("byte-identical binary output failed: %v", err)
+	}
+}
+
+func TestProjectTestStdoutMismatchExcerptIsBounded(t *testing.T) {
+	prefix := bytes.Repeat([]byte{0xff}, maxTestStdout-1024)
+	expected := append(bytes.Clone(prefix), bytes.Repeat([]byte{0x00}, 1024)...)
+	actual := append(bytes.Clone(prefix), bytes.Repeat([]byte{0x1b}, 1024)...)
+	err := compareProjectTestStdout("gold.bin", expected, actual)
+	mismatch, ok := err.(*projectTestStdoutMismatch)
+	if !ok {
+		t.Fatalf("unexpected mismatch: %#v", err)
+	}
+	if mismatch.offset != len(prefix) || len(mismatch.excerpt) > 640 ||
+		strings.Count(mismatch.excerpt, "...") != 3 || strings.ContainsRune(mismatch.excerpt, 0x1b) {
+		t.Fatalf("excerpt must be short, marked as clipped and terminal-safe: %q", mismatch.excerpt)
+	}
+}

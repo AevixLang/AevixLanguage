@@ -362,6 +362,11 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 				return err
 			}
 			args = append(args, unicodeArgs...)
+			sqliteArgs, err := nativeSQLiteLinkArgs(providers.sqlite)
+			if err != nil {
+				return err
+			}
+			args = append(args, sqliteArgs...)
 			if runtime.GOOS == "linux" {
 				args = append(args, "-pthread", "-ldl")
 			}
@@ -585,6 +590,13 @@ func main() {
 	}
 
 	switch cmd {
+	case "json-codec":
+		if err := executeJSONCodec(cmdArgs, os.Stdout); errors.Is(err, flag.ErrHelp) {
+			fmt.Println(jsonCodecUsage)
+		} else if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "workspace":
 		if err := executeWorkspace(cmdArgs, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -626,7 +638,7 @@ func main() {
 		}
 	case "test":
 		options, err := parseProjectTestFlags(cmdArgs)
-		const usage = "Usage: aevix test [--filter GLOB] [--timeout DURATION] [--format text|json]"
+		const usage = "Usage: aevix test [--filter GLOB] [--timeout DURATION] [--format text|json] [--isolate]"
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Println(usage)
 			return
@@ -793,7 +805,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: aevix <command> [arguments]")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Commands:")
-	fmt.Fprintln(os.Stderr, "  workspace list|build|test|sync  Work with explicitly listed projects")
+	fmt.Fprintln(os.Stderr, "  workspace list|check|build|test|sync  Work with explicitly listed projects")
+	fmt.Fprintln(os.Stderr, "  json-codec --root RECORD MODEL.aev  Generate a typed JSON codec")
 	fmt.Fprintln(os.Stderr, "  fmt [--stdin | [--check] [FILE]]  Format Aevix source files")
 	fmt.Fprintln(os.Stderr, "  --version | doctor      Show version or check the compiler installation")
 	fmt.Fprintln(os.Stderr, "  new <name>               Create a project with source and tests")
@@ -801,7 +814,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  build [file.aev] [--fetch] [-o path] [--mode debug|release] [-v] [--stage <name>] [--sos | --sos-report] [--profile-generate | --profile <file>]")
 	fmt.Fprintln(os.Stderr, "    --fetch               Project mode only: install verified dependencies from an existing aevix.lock before building")
 	fmt.Fprintln(os.Stderr, "  run [file.aev] [-v] [-- args...]    Build and run a source file or manifest entry")
-	fmt.Fprintln(os.Stderr, "  test [--filter GLOB] [--timeout DURATION] [--format text|json]  Run project tests")
+	fmt.Fprintln(os.Stderr, "  test [--filter GLOB] [--timeout DURATION] [--format text|json] [--isolate]  Run project tests")
 	fmt.Fprintln(os.Stderr, "  selftest [pytest args]  Run the compiler internal test suite")
 	fmt.Fprintln(os.Stderr, "  bench                   Time parse/backend/llc/link and save a baseline to notes/benchmarks.md")
 	fmt.Fprintln(os.Stderr, "  clean                   Remove generated build artifacts")

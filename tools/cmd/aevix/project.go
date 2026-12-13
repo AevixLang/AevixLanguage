@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -452,13 +453,19 @@ func executeProjectTests(options projectTestOptions) error {
 		failureStage := "build"
 		if err == nil {
 			failureStage = "run"
-			err = runProjectTestWithExpectation(program, project.root, options.timeout, test.expect, test.stdout, testOutput)
+			err = withProjectTestDirectory(project.root, options.isolate, func(dir string) error {
+				return runProjectTestWithExpectation(program, dir, options.timeout, test.expect, test.stdout, testOutput)
+			})
 			_ = os.RemoveAll(filepath.Dir(program))
 		}
 		if err != nil {
 			report.Failed++
 			result.Status, result.Stage, result.Message = "failed", failureStage, err.Error()
 			fmt.Fprintf(os.Stderr, "FAIL %s: %v\n", label, err)
+			var mismatch *projectTestStdoutMismatch
+			if errors.As(err, &mismatch) {
+				fmt.Fprint(os.Stderr, mismatch.excerpt)
+			}
 		} else {
 			report.Passed++
 			fmt.Fprintf(os.Stderr, "PASS %s\n", label)

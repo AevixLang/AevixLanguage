@@ -46,4 +46,6 @@ other threads or use one session to process persistent requests.
   If a response write fails, close rather than retrying the whole
   response; a prefix may already be visible to the peer.
 
+For callers that own their input buffer, see the distinct [request framing API](stdlib-http-framing.md). It does not enable persistent sockets.
+
 [Runnable test server](../frontend/tests/stdlib_http/exchange.aev)

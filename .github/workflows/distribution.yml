@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=0.18.0-ci
+          version=0.19.0-ci
           if [[ "$GITHUB_REF_NAME" == release/candidate || "$GITHUB_REF_NAME" == release/candidate-* ]]; then
             version="$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\] — [0-9-]+$/\1/p' CHANGELOG.md | sed -n '1p')"
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -114,6 +114,9 @@ jobs:
           bash tools/distribution/build_locked_openssl.sh "$openssl_dir"
           IFS=$'\t' read -r AEVIX_OPENSSL_PREFIX openssl_version openssl_sha openssl_notice < "$openssl_dir/provider.tsv"
           export AEVIX_OPENSSL_PREFIX AEVIX_TEST_TLS=1
+          sqlite_dir="$RUNNER_TEMP/aevix-sqlite"
+          AEVIX_SQLITE_PREFIX="$(python3 tools/distribution/build_locked_sqlite.py "$sqlite_dir")"
+          export AEVIX_SQLITE_PREFIX
           lock_args=(--llvm-bin "$LLVM_PREFIX/bin" --nlohmann-header "$json_header")
           lock_args+=(--openssl-prefix "$AEVIX_OPENSSL_PREFIX"
             --openssl-pin tools/distribution/openssl-source.lock.json --openssl-license "$openssl_notice")
@@ -132,7 +135,7 @@ jobs:
             --output "$BUILD_DIR/aevix-$VERSION-$TARGET.tar.gz" \
             --split-output "$BUILD_DIR/components" --catalog-public-key "$catalog_key" \
             --openssl-version "$openssl_version" --openssl-source-sha256 "$openssl_sha" \
-            --openssl-license "$openssl_notice" "${args[@]}"
+            --openssl-license "$openssl_notice" --sqlite-provider "$sqlite_dir" "${args[@]}"
           if [[ "$GITHUB_REF_NAME" == release/candidate || "$GITHUB_REF_NAME" == release/candidate-* ]]; then
             python3 tools/distribution/pack_official_library.py --version "$VERSION" --pm ./aevix-pm \
               --output "$BUILD_DIR/aevix-package.tar.gz"

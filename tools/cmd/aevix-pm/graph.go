@@ -11,6 +11,17 @@ import (
 // graph requires the root to pin every package, including indirect ones; it
 // validates declared edges rather than selecting a different version mid-install.
 func validateInstalledGraph(root string, m *Manifest, l *Lock, folders map[string]string) error {
+	// Make both sides visible: the incoming edge and the authoritative
+	// direct root requirement (or the retained transitive lock entry).
+	rootPinPath := func(name string) string {
+		if edge, direct := m.Deps[name]; direct {
+			if edge.Version != "" {
+				return fmt.Sprintf("%s -> %s (root requirement %q)", m.Name, name, edge.Version)
+			}
+			return fmt.Sprintf("%s -> %s (root manifest)", m.Name, name)
+		}
+		return fmt.Sprintf("%s -> %s (root lock)", m.Name, name)
+	}
 	active, visited := map[string]bool{}, map[string]bool{}
 	rootIdentity, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -71,7 +82,7 @@ func validateInstalledGraph(root string, m *Manifest, l *Lock, folders map[strin
 			d := pkg.Deps[child]
 			version, err := parseVersion(pin.Version)
 			if err != nil || !parseRange(d.Version).Satisfies(version) {
-				return fmt.Errorf("dependency source or version conflict: %s requires %q; root pins %s", childDisplay, d.Version, pin.Version)
+				return fmt.Errorf("dependency source or version conflict: %s requires %q; root pins %s via %s", childDisplay, d.Version, pin.Version, rootPinPath(child))
 			}
 			if d.Git == "" && d.Registry == "" {
 				// A working-tree path is meaningful only if it resolves to the
@@ -80,10 +91,10 @@ func validateInstalledGraph(root string, m *Manifest, l *Lock, folders map[strin
 				want, lhsErr := filepath.EvalSymlinks(childPath(dir, d.Path))
 				got, rhsErr := filepath.EvalSymlinks(folders[child])
 				if lhsErr != nil || rhsErr != nil || want != got || pin.Source != "" {
-					return fmt.Errorf("dependency source or version conflict: %s (local path is not the same root pin)", childDisplay)
+					return fmt.Errorf("dependency source or version conflict: %s (local path differs from the pin via %s)", childDisplay, rootPinPath(child))
 				}
 			} else if err := validateFrozenPin(root, child, d, pin); err != nil {
-				return fmt.Errorf("dependency source or version conflict: %s: %w", childDisplay, err)
+				return fmt.Errorf("dependency source or version conflict: %s disagrees with the pin via %s: %w", childDisplay, rootPinPath(child), err)
 			}
 			// Copy the chain to protect it from a sibling append.
 			if err := visit(child, append([]string(nil), chain...)); err != nil {

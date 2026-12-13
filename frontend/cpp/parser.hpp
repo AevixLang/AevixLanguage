@@ -16,7 +16,8 @@ struct ParserSourceHints {
 class Parser {
 public:
     explicit Parser(std::vector<Token> tokens, ParserSourceHints* source_hints = nullptr)
-        : tokens(std::move(tokens)), pos(0), source_hints(source_hints) {}
+        : tokens(std::move(tokens)), pos(0), source_hints(source_hints),
+          allow_nested_result_patterns(!has_builtin_sum_alias(this->tokens)) {}
 
     Program parse() {
         Program prog;
@@ -34,11 +35,38 @@ public:
         return prog;
     }
 
+    // Reject non-model syntax before the normal statement parser can visit
+    // arbitrary call or expression trees in a declaration-only input.
+    Program parse_public_record_model(std::size_t maximum) {
+        Program model;
+        while (!check(TokType::EOF_TOKEN)) {
+            const auto start = peek();
+            const auto message = "JSON model accepts only public, non-generic struct declarations";
+            if (!check(TokType::IDENT) || start.value != "pub")
+                throw SourceError(message, start.line, start.col);
+            advance();
+            const auto keyword = peek();
+            if (!check(TokType::KW_STRUCT))
+                throw SourceError(message, keyword.line, keyword.col);
+            if (model.body.size() == maximum)
+                throw SourceError("JSON model has too many record declarations", keyword.line, keyword.col);
+            auto stmt = parse_struct_decl();
+            if (!std::get<StructDecl>(stmt->node).type_parameters.empty())
+                throw SourceError(message, keyword.line, keyword.col);
+            stmt->public_declaration = true;
+            stmt->line = keyword.line;
+            stmt->col = keyword.col;
+            model.body.push_back(std::move(stmt));
+        }
+        return model;
+    }
+
     // parse_expression compiles a standalone expression string into an AST node.
     // f-string interpolation reuses this to expand each embedded `{...}` segment.
-    static ExprPtr parse_expression(const std::string& code) {
+    static ExprPtr parse_expression(const std::string& code, bool allow_nested = true) {
         Lexer lex(code);
         Parser sub(lex.tokenize());
+        sub.allow_nested_result_patterns &= allow_nested;
         ExprPtr result = sub.parse_expr();
         sub.expect(TokType::EOF_TOKEN, "unexpected token in interpolation");
         return result;
@@ -48,6 +76,20 @@ private:
     std::vector<Token> tokens;
     size_t pos;
     ParserSourceHints* source_hints;
+    bool allow_nested_result_patterns;
+    size_t nested_result_count = 0;
+
+    static bool has_builtin_sum_alias(const std::vector<Token>& tokens) {
+        // Imported aliases may be used for ordinary function calls in scalar
+        // match arms, so preserve those expressions before import resolution.
+        for (size_t i = 0; i + 4 < tokens.size(); ++i) {
+            if (tokens[i].type == TokType::KW_IMPORT && tokens[i + 1].type == TokType::STRING &&
+                tokens[i + 2].type == TokType::KW_AS && tokens[i + 3].type == TokType::IDENT &&
+                tokens[i + 4].type == TokType::SEMI && is_builtin_sum(tokens[i + 3].value))
+                return true;
+        }
+        return false;
+    }
 
     // ---- Token utilities ----
 
@@ -101,23 +143,34 @@ private:
         BuiltinSum sum{kind, {parse_type_name(false, kind == "Result")}};
         if (kind == "Result") {
             expect(TokType::COMMA, "Result takes two type arguments: Result<T,E>");
-            sum.arguments.push_back(parse_type_name(false));
+            // Admit one record application; the concrete payload rules still
+            // apply after specialization, just as for non-generic records.
+            sum.arguments.push_back(parse_type_name(false, false, true));
         }
         expect_type_angle(TokType::GT, "expected '>' after type arguments");
         return sum.spelling();
     }
 
-    bool looks_like_type_suffix(std::size_t at, TokType following, bool nested_option = false) const {
+    bool looks_like_type_suffix(std::size_t at, TokType following, bool result_payloads = false) const {
         if (at >= tokens.size() || tokens[at].type != TokType::LT) return false;
         // A constructor or pattern needs the dot immediately after the type
         // arguments. Without it, '<' remains the ordinary comparison token.
         unsigned level = 0;
+        unsigned separators = 0;
         for (std::size_t i = at + 1; i + 1 < tokens.size(); ++i) {
             switch (tokens[i].type) {
-                case TokType::LT:
-                    if (!nested_option || level || i != at + 2 || tokens[i - 1].value != "Option")
-                        return false;
+                case TokType::LT: {
+                    if (!result_payloads || level) return false;
+                    const auto& prior = tokens[i - 1];
+                    const bool option_success = separators == 0 && i == at + 2 && prior.value == "Option";
+                    const bool record_error = separators == 1 && prior.type == TokType::IDENT &&
+                        !is_builtin_sum(prior.value);
+                    if (!option_success && !record_error) return false;
                     ++level;
+                    break;
+                }
+                case TokType::COMMA:
+                    if (level == 0) ++separators;
                     break;
                 case TokType::GT:
                     if (level == 0) return tokens[i + 1].type == following;
@@ -125,7 +178,7 @@ private:
                     break;
                 case TokType::LBRACKET: case TokType::RBRACKET:
                 case TokType::NUMBER: case TokType::IDENT:
-                case TokType::COMMA: case TokType::DOT:
+                case TokType::DOT:
                 case TokType::T_INT: case TokType::T_FLOAT: case TokType::T_BOOL:
                 case TokType::T_STRING: case TokType::T_I8: case TokType::T_I16:
                 case TokType::T_I32: case TokType::T_I64: case TokType::T_U8:
@@ -150,7 +203,8 @@ private:
         return application.spelling();
     }
 
-    std::string parse_type_name(bool allow_sum = true, bool allow_option = false) {
+    std::string parse_type_name(bool allow_sum = true, bool allow_option = false,
+                                bool allow_record_application = false) {
         std::string name;
         if (is_type_keyword(peek().type)) {
             name = advance().value;
@@ -168,7 +222,7 @@ private:
                 name += "." + expect(TokType::IDENT, "expected type name after '.'").value;
             }
             if (check(TokType::LT)) {
-                if (!allow_sum)
+                if (!allow_sum && !allow_record_application)
                     throw SourceError("nested generic type arguments are not supported", peek().line, peek().col);
                 return parse_record_application(name);
             }
@@ -297,6 +351,96 @@ private:
         return std::make_shared<Stmt>(If{cond, then_body, else_body});
     }
 
+    static ExprPtr nested_option_pattern(const ExprPtr& value) {
+        const auto* outer = std::get_if<Call>(&value->node);
+        if (!outer || outer->callee != "Result.Ok" || outer->args.size() != 1) return {};
+        const auto& inner = outer->args[0];
+        if (const auto* call = std::get_if<Call>(&inner->node)) {
+            if (call->callee != "Option.Some" && call->callee != "Option.None") return {};
+            if (call->callee != "Option.Some" || !outer->explicit_ref_args.empty() ||
+                !call->explicit_ref_args.empty() || call->args.size() != 1 ||
+                !std::holds_alternative<Variable>(call->args[0]->node))
+                throw SourceError("nested Option pattern requires Option.Some(name) or Option.None by value",
+                                  inner->line, inner->col);
+            return inner;
+        }
+        if (const auto* member = std::get_if<MemberAccess>(&inner->node)) {
+            const auto* owner = std::get_if<Variable>(&member->object->node);
+            if (!owner || owner->name != "Option" ||
+                (member->member != "Some" && member->member != "None")) return {};
+            if (member->member != "None" || !outer->explicit_ref_args.empty())
+                throw SourceError("nested Option pattern requires Option.Some(name) or Option.None by value",
+                                  inner->line, inner->col);
+            return inner;
+        }
+        return {};
+    }
+
+    static bool is_result_error_pattern(const ExprPtr& value) {
+        const auto* call = std::get_if<Call>(&value->node);
+        if (!call) return false;
+        const auto dot = call->callee.rfind('.');
+        if (dot == std::string::npos || call->callee.substr(dot + 1) != "Err") return false;
+        const auto owner = call->callee.substr(0, dot);
+        if (owner == "Result") return true;
+        const auto sum = read_builtin_sum(owner);
+        return sum && sum->kind == "Result";
+    }
+
+    template <class Case, class MakeArm>
+    void lower_nested_result_cases(std::vector<Case>& cases, bool has_default, MakeArm make_arm) {
+        if (!allow_nested_result_patterns) return;
+        const auto first = std::find_if(cases.begin(), cases.end(), [](const Case& arm) {
+            return static_cast<bool>(nested_option_pattern(arm.value));
+        });
+        if (first == cases.end()) return;
+        const int line = first->value->line, col = first->value->col;
+        if (has_default)
+            throw SourceError("nested Result cases require explicit Some, None and Err cases instead of default",
+                              line, col);
+
+        // The source selector remains solely on the outer match. Make the
+        // inner selector a normal payload binding before import resolution;
+        // it then retains the same lexical scope and epoch origin as the
+        // manually nested form. '$' is not a source identifier character.
+        const std::string name = "$MatchOption$" + std::to_string(++nested_result_count);
+        auto hidden = [&] { return std::make_shared<Expr>(Expr{Variable{name}, line, col}); };
+        std::vector<Case> outer;
+        std::vector<Case> inner;
+        size_t group = 0;
+        bool seen_some = false, seen_none = false;
+        for (auto& arm : cases) {
+            auto pattern = nested_option_pattern(arm.value);
+            if (pattern) {
+                const bool some = std::holds_alternative<Call>(pattern->node);
+                auto& seen = some ? seen_some : seen_none;
+                const char* variant = some ? "Some" : "None";
+                if (seen)
+                    throw SourceError(std::string("duplicate case '") + variant + "' in nested Option match",
+                                      pattern->line, pattern->col);
+                seen = true;
+                if (inner.empty()) {
+                    group = outer.size();
+                    auto ok = std::make_shared<Expr>(Expr{Call{"Result.Ok", {hidden()}}, line, col});
+                    outer.push_back(Case{std::move(ok), {}});
+                }
+                inner.push_back(Case{std::move(pattern), std::move(arm.body)});
+            } else {
+                if (!is_result_error_pattern(arm.value))
+                    throw SourceError("nested Result cases can only be combined with Result.Err(name), not a whole Ok case",
+                                      arm.value->line, arm.value->col);
+                outer.push_back(std::move(arm));
+            }
+        }
+        // Requiring both patterns also prevents a user-defined unit enum
+        // named Option with only a None variant from taking this shorthand.
+        if (!seen_some || !seen_none)
+            throw SourceError(std::string("non-exhaustive nested Result match: missing variant '") +
+                              (seen_some ? "None" : "Some") + "' in Ok", line, col);
+        outer[group].body = make_arm(hidden(), std::move(inner), line, col);
+        cases = std::move(outer);
+    }
+
     StmtPtr parse_match() {
         advance(); // match
         expect(TokType::LPAREN, "expected '(' after match");
@@ -330,6 +474,13 @@ private:
             match(TokType::COMMA);
         }
         expect(TokType::RBRACE, "expected '}' after match");
+        lower_nested_result_cases(cases, default_body.has_value(),
+            [](ExprPtr selector, std::vector<MatchCase> arms, int line, int col) {
+                auto nested = std::make_shared<Stmt>(Match{std::move(selector), std::move(arms), std::nullopt});
+                nested->line = line;
+                nested->col = col;
+                return std::vector<StmtPtr>{std::move(nested)};
+            });
         return std::make_shared<Stmt>(Match{scrutinee, cases, default_body});
     }
 
@@ -360,6 +511,11 @@ private:
             match(TokType::COMMA);
         }
         expect(TokType::RBRACE, "expected '}' after match expression");
+        lower_nested_result_cases(cases, default_body.has_value(),
+            [](ExprPtr selector, std::vector<MatchExprCase> arms, int line, int col) {
+                return std::make_shared<Expr>(
+                    Expr{MatchExpr{std::move(selector), std::move(arms), std::nullopt}, line, col});
+            });
         return std::make_shared<Expr>(Expr{MatchExpr{scrutinee, cases, default_body}, sl, sc});
     }
 
@@ -475,7 +631,8 @@ private:
         return std::make_shared<Stmt>(Return{value});
     }
 
-    std::vector<std::string> parse_type_parameters(const Token& name) {
+    std::vector<std::string> parse_type_parameters(const Token& name,
+                                                    std::vector<std::string>& map_key_parameters) {
         std::vector<std::string> parameters;
         if (check(TokType::LT)) {
             expect_type_angle(TokType::LT, "expected '<'");
@@ -487,6 +644,13 @@ private:
                     std::find(parameters.begin(), parameters.end(), param.value) != parameters.end())
                     throw SourceError("invalid or duplicate type parameter", param.line, param.col);
                 parameters.push_back(param.value);
+                if (match(TokType::COLON)) {
+                    const auto bound = expect(TokType::IDENT, "expected generic constraint");
+                    if (bound.value != "MapKey")
+                        throw SourceError("unknown generic constraint '" + bound.value + "'",
+                                          bound.line, bound.col);
+                    map_key_parameters.push_back(param.value);
+                }
             } while (match(TokType::COMMA));
             expect_type_angle(TokType::GT, "expected '>' after type parameters");
         }
@@ -496,7 +660,8 @@ private:
     StmtPtr parse_func_decl() {
         advance(); // func
         Token name = expect(TokType::IDENT, "expected function name");
-        auto type_parameters = parse_type_parameters(name);
+        std::vector<std::string> map_key_parameters;
+        auto type_parameters = parse_type_parameters(name, map_key_parameters);
         expect(TokType::LPAREN, "expected '('");
         std::vector<Param> params;
         if (!check(TokType::RPAREN)) {
@@ -512,7 +677,8 @@ private:
         }
         expect(TokType::LBRACE, "expected '{'");
         auto body = parse_block();
-        return std::make_shared<Stmt>(FuncDecl{name.value, params, ret_type, body, type_parameters});
+        return std::make_shared<Stmt>(FuncDecl{name.value, params, ret_type, body, type_parameters,
+                                               map_key_parameters});
     }
 
     Param parse_param() {
@@ -531,7 +697,24 @@ private:
     StmtPtr parse_struct_decl() {
         advance(); // struct
         Token name = expect(TokType::IDENT, "expected struct name");
-        auto parameters = parse_type_parameters(name);
+        std::vector<std::string> map_key_parameters;
+        auto parameters = parse_type_parameters(name, map_key_parameters);
+        std::optional<MapKeyPolicy> map_key_policy;
+        if (peek().type == TokType::IDENT && peek().value == "implements") {
+            const auto marker = advance();
+            if (!parameters.empty())
+                throw SourceError("MapKey policies require a concrete record", marker.line, marker.col);
+            const auto bound = expect(TokType::IDENT, "expected MapKey after 'implements'");
+            if (bound.value != "MapKey")
+                throw SourceError("unknown implementation contract '" + bound.value + "'",
+                                  bound.line, bound.col);
+            expect(TokType::LPAREN, "expected '(' before MapKey witnesses");
+            const auto hash = expect(TokType::IDENT, "expected local MapKey hash function");
+            expect(TokType::COMMA, "expected ',' between MapKey witnesses");
+            const auto equal = expect(TokType::IDENT, "expected local MapKey equality function");
+            expect(TokType::RPAREN, "expected ')' after MapKey witnesses");
+            map_key_policy = MapKeyPolicy{hash.value, equal.value};
+        }
         expect(TokType::LBRACE, "expected '{'");
         std::vector<StructField> fields;
         if (!check(TokType::RBRACE)) {
@@ -542,7 +725,8 @@ private:
             }
         }
         expect(TokType::RBRACE, "expected '}'");
-        return std::make_shared<Stmt>(StructDecl{name.value, fields, parameters});
+        return std::make_shared<Stmt>(StructDecl{name.value, fields, parameters,
+                                                 map_key_parameters, map_key_policy});
     }
 
     StructField parse_struct_field() {
@@ -650,7 +834,7 @@ private:
                     throw SourceError("empty {} in f-string", sl, sc);
                 ExprPtr sub;
                 try {
-                    sub = parse_expression(code);
+                    sub = parse_expression(code, allow_nested_result_patterns);
                 } catch (const SourceError& e) {
                     throw SourceError(e.what(), sl, sc);
                 }

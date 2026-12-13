@@ -1,0 +1,211 @@
+import "std:csv_stream" as csv;
+import "std:io" as io;
+import "std:task" as task;
+import "std:time" as clock;
+
+pub enum Stage { Header, Input, Row, Pool, Deadline, Output }
+pub struct Failure { stage: Stage, row: i64 }
+struct Queue { pool: int, jobs: int[], first: int, count: int, row: i64 }
+struct Report { output: io.AtomicOutput, bytes: u8[], used: int }
+
+func fail(stage: Stage, row: i64): Result<bool, Failure> {
+    return Result<bool, Failure>.Err(Failure { stage, row });
+}
+
+func digits(bytes: string, maximum_digits: int): int {
+    if (len(bytes) < 1 || len(bytes) > maximum_digits) { return -1; }
+    let i = 0;
+    let value = 0;
+    while (i < len(bytes)) {
+        let c = byte_at(bytes, i);
+        if (c < 48 || c > 57) { return -1; }
+        value = value * 10 + c - 48;
+        i += 1;
+    }
+    return value;
+}
+
+func subtotal(pair: i64): i64 {
+    return (pair / to_i64(10000)) * (pair % to_i64(10000));
+}
+
+pub func invoice_subtotal_callback(pair: i64): i64 {
+    if (task_cancel_pending()) { return to_i64(-1); }
+    return (pair / to_i64(10000)) * (pair % to_i64(10000));
+}
+
+func cancel_pending(q: Queue) {
+    if (q.pool <= 0) { return; }
+    let i = 0;
+    while (i < q.count) {
+        let ignored = task.request_cancel(q.pool, q.jobs[(q.first + i) % len(q.jobs)]);
+        i += 1;
+    }
+}
+
+func milliseconds_until(deadline: i64): int {
+    let now = clock.monotonic_ns();
+    if (now < to_i64(0) || now >= deadline) { return 0; }
+    let remaining = (deadline - now + to_i64(999999)) / to_i64(1000000);
+    if (remaining > to_i64(60000)) { return 60000; }
+    return to_int(remaining);
+}
+
+func flush(report: ref Report): bool {
+    if (report.used == 0) { return true; }
+    let success = false;
+    epoch {
+        match (io.write_output_chunk(report.output, string_from_bytes(report.bytes, report.used))) {
+            case Result.Ok(written): { success = written; }
+            case Result.Err(problem): {}
+        }
+    }
+    if (success) { report.used = 0; }
+    return success;
+}
+
+func append(report: ref Report, bytes: string): bool {
+    if (len(bytes) > len(report.bytes)) { return false; }
+    if (len(bytes) > len(report.bytes) - report.used && !flush(ref report)) { return false; }
+    let i = 0;
+    while (i < len(bytes)) {
+        report.bytes[report.used + i] = to_u8(byte_at(bytes, i));
+        i += 1;
+    }
+    report.used += len(bytes);
+    return true;
+}
+
+func report_row(report: ref Report, row: i64, cents: i64): bool {
+    let written = false;
+    epoch { written = append(ref report, f"{row},{cents}\n"); }
+    return written;
+}
+
+func drain_one(q: ref Queue, report: ref Report, deadline: i64): Result<bool, Failure> {
+    let value: i64 = 0;
+    let ready = false;
+    while (!ready) {
+        let ms = milliseconds_until(deadline);
+        if (ms == 0) { return fail(Stage.Deadline, q.row); }
+        let status = task.wait_i64_for(q.pool, q.jobs[q.first], ms, ref value);
+        if (status == task.WaitStatus.Ready) { ready = true; }
+        else if (status != task.WaitStatus.TimedOut) { return fail(Stage.Pool, q.row); }
+    }
+    q.first = (q.first + 1) % len(q.jobs);
+    q.count -= 1;
+    if (milliseconds_until(deadline) == 0) { return fail(Stage.Deadline, q.row); }
+    if (!report_row(ref report, q.row, value)) { return fail(Stage.Output, q.row); }
+    q.row += 1;
+    return Result<bool, Failure>.Ok(true);
+}
+
+func convert(input: io.InputFile, output: io.AtomicOutput, q: ref Queue,
+             deadline: i64, chunk: int): Result<bool, Failure> {
+    let records = csv.borrow_file(input.token, chunk, 256);
+    let report = Report { output, new u8[4096], 0 };
+    if (!append(ref report, "row,subtotal_cents\n")) { return fail(Stage.Output, to_i64(0)); }
+    let finished = false;
+    let row: i64 = 0;
+    while (!finished) {
+        if (milliseconds_until(deadline) == 0) { return fail(Stage.Deadline, row); }
+        let quantity = -1;
+        let price = -1;
+        epoch {
+            match (csv.next(ref records)) {
+                case Result.Err(problem): { return fail(Stage.Input, row); }
+                case Result.Ok(item): {
+                    match (item) {
+                        case Option.None: { finished = true; }
+                        case Option.Some(fields): {
+                            if (len(fields) != 2) {
+                                if (row == to_i64(0)) { return fail(Stage.Header, row); }
+                                return fail(Stage.Row, row);
+                            }
+                            if (row == to_i64(0)) {
+                                if (fields[0] != "quantity" || fields[1] != "unit_cents") { return fail(Stage.Header, row); }
+                            } else {
+                                quantity = digits(fields[0], 4);
+                                price = digits(fields[1], 7);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!finished) {
+            if (row != to_i64(0)) {
+                if (quantity <= 0 || price < 0) { return fail(Stage.Row, row); }
+                let pair = to_i64(price) * to_i64(10000) + to_i64(quantity);
+                if (q.pool != 0) {
+                    if (q.count == len(q.jobs)) { drain_one(ref q, ref report, deadline)?; }
+                    let id = task_submit_cooperative_i64(q.pool, invoice_subtotal_callback, pair);
+                    if (id <= 0) { return fail(Stage.Pool, row); }
+                    q.jobs[(q.first + q.count) % len(q.jobs)] = id;
+                    q.count += 1;
+                } else {
+                    if (!report_row(ref report, row, subtotal(pair))) { return fail(Stage.Output, row); }
+                }
+            }
+            row += 1;
+        }
+    }
+    if (row == to_i64(0)) { return fail(Stage.Header, row); }
+    while (q.count > 0) { drain_one(ref q, ref report, deadline)?; }
+    if (!flush(ref report)) { return fail(Stage.Output, row); }
+    if (milliseconds_until(deadline) == 0) { return fail(Stage.Deadline, row); }
+    return Result<bool, Failure>.Ok(true);
+}
+
+func run(input_path: string, output_path: string, workers: int, budget: int, chunk: int): Result<bool, Failure> {
+    let now = clock.monotonic_ns();
+    if (now < to_i64(0)) { return fail(Stage.Deadline, to_i64(0)); }
+    let deadline = now + to_i64(budget) * to_i64(1000000);
+    match (io.open_file_input(input_path)) {
+        case Result.Err(problem): { return fail(Stage.Input, to_i64(0)); }
+        case Result.Ok(input): {
+            defer io.close_file_input_on_exit(input);
+            match (io.begin_atomic_output(output_path)) {
+                case Result.Err(problem): { return fail(Stage.Output, to_i64(0)); }
+                case Result.Ok(output): {
+                    defer io.discard_output_on_exit(output);
+                    let pool = 0;
+                    if (workers > 1) {
+                        pool = task.open(workers, 64);
+                        if (pool <= 0) { return fail(Stage.Pool, to_i64(0)); }
+                    }
+                    let queue = Queue { pool, new int[64], 0, 0, to_i64(1) };
+                    let result = convert(input, output, ref queue, deadline, chunk);
+                    cancel_pending(queue);
+                    if (pool > 0 && !task.close(pool)) { return fail(Stage.Pool, queue.row); }
+                    match (result) {
+                        case Result.Err(problem): { return Result<bool, Failure>.Err(problem); }
+                        case Result.Ok(done): {
+                            if (milliseconds_until(deadline) == 0) { return fail(Stage.Deadline, queue.row); }
+                            match (io.commit_output(output)) {
+                                case Result.Ok(committed): { return Result<bool, Failure>.Ok(committed); }
+                                case Result.Err(problem): { return fail(Stage.Output, queue.row); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+let workers = 1;
+let budget_ms = 600000;
+let chunk_bytes = 4096;
+if (argc() >= 3) { workers = digits(arg(2), 1); }
+if (argc() >= 4) { budget_ms = digits(arg(3), 6); }
+if (argc() >= 5) { chunk_bytes = digits(arg(4), 5); }
+if (argc() < 2 || argc() > 5 || arg(0) == arg(1) || workers < 1 || workers > 4 ||
+    budget_ms < 1 || budget_ms > 600000 || chunk_bytes < 1 || chunk_bytes > 65536) {
+    stderr_line("usage: csv-invoices INPUT OUTPUT [WORKERS=1] [BUDGET_MS=600000] [CHUNK_BYTES=4096]");
+    exit(2);
+}
+match (run(arg(0), arg(1), workers, budget_ms, chunk_bytes)) {
+    case Result.Ok(written): {}
+    case Result.Err(problem): { print problem.stage, problem.row; exit(1); }
+}

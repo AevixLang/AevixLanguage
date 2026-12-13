@@ -17,6 +17,7 @@ type projectTestOptions struct {
 	filter  string
 	timeout time.Duration
 	format  string
+	isolate bool
 }
 
 func parseProjectTestFlags(args []string) (projectTestOptions, error) {
@@ -26,6 +27,7 @@ func parseProjectTestFlags(args []string) (projectTestOptions, error) {
 	flags.StringVar(&opts.filter, "filter", "", "slash-separated glob matching test paths")
 	flags.DurationVar(&opts.timeout, "timeout", 0, "time limit for each test executable; zero disables")
 	flags.StringVar(&opts.format, "format", "text", "report format: text or json")
+	flags.BoolVar(&opts.isolate, "isolate", false, "run each test executable in a fresh temporary working directory")
 	if err := flags.Parse(args); err != nil {
 		return opts, err
 	}
@@ -52,6 +54,24 @@ func (opts projectTestOptions) matches(label string) bool {
 	}
 	match, err := path.Match(opts.filter, filepath.ToSlash(filepath.Clean(label)))
 	return err == nil && match
+}
+
+// Only the executable changes cwd; imports, sources and fixtures were
+// already resolved against the project before this step.
+func withProjectTestDirectory(projectRoot string, isolate bool, run func(string) error) (err error) {
+	if !isolate {
+		return run(projectRoot)
+	}
+	dir, err := os.MkdirTemp("", "aevix-project-test-")
+	if err != nil {
+		return fmt.Errorf("create isolated test directory: %w", err)
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove isolated test directory: %w", cleanupErr))
+		}
+	}()
+	return run(dir)
 }
 
 func runProjectTestProgram(program, dir string, timeout time.Duration) error {

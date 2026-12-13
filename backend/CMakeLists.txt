@@ -92,9 +92,14 @@ target_include_directories(aevix-sema PRIVATE include ${NLOHMANN_INCLUDE_DIR})
 
 # Arena runtime object, linked into every final Aevix binary (tests + Go CLI).
 set(RUNTIME_OBJ ${CMAKE_BINARY_DIR}/runtime.o)
+# Unlike a normal CMake target, this custom compile has no implicit SDK flags.
+set(AEVIX_RUNTIME_SDK_FLAGS)
+if(APPLE AND IS_ABSOLUTE "${CMAKE_OSX_SYSROOT}")
+    list(APPEND AEVIX_RUNTIME_SDK_FLAGS -isysroot "${CMAKE_OSX_SYSROOT}")
+endif()
 add_custom_command(
     OUTPUT ${RUNTIME_OBJ}
-    COMMAND ${CMAKE_C_COMPILER} -c ${CMAKE_CURRENT_SOURCE_DIR}/src/aevix_runtime.c -o ${RUNTIME_OBJ}
+    COMMAND ${CMAKE_C_COMPILER} ${AEVIX_RUNTIME_SDK_FLAGS} -c ${CMAKE_CURRENT_SOURCE_DIR}/src/aevix_runtime.c -o ${RUNTIME_OBJ}
     DEPENDS src/aevix_runtime.c src/aevix_terminal_input.inc src/aevix_process.inc src/aevix_net_tcp.inc src/aevix_net_udp.inc src/aevix_net_udp.h src/aevix_dns.inc src/aevix_dns.h src/aevix_https.inc src/aevix_gzip.inc src/aevix_hash.inc src/aevix_fs.inc src/aevix_rooted_output.inc src/aevix_task_pair.inc src/aevix_scalar_pool.inc src/aevix_fifo_input.inc
 )
 add_custom_target(aevix-runtime ALL DEPENDS ${RUNTIME_OBJ})
@@ -137,6 +142,24 @@ if(UNIX AND AEVIX_OPENSSL_PREFIX)
     add_custom_command(TARGET aevix-tls POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${AEVIX_OPENSSL_PREFIX}/lib/libssl.a" "${CMAKE_BINARY_DIR}/tls/libssl.a"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${AEVIX_OPENSSL_PREFIX}/lib/libcrypto.a" "${CMAKE_BINARY_DIR}/tls/libcrypto.a")
+endif()
+
+# The optional SQLite package requires an explicitly provided static build.
+set(AEVIX_SQLITE_PREFIX "" CACHE PATH "Explicit SQLite static provider prefix")
+if(NOT AEVIX_SQLITE_PREFIX AND DEFINED ENV{AEVIX_SQLITE_PREFIX})
+    set(AEVIX_SQLITE_PREFIX "$ENV{AEVIX_SQLITE_PREFIX}")
+endif()
+if(UNIX AND AEVIX_SQLITE_PREFIX)
+    foreach(required include/sqlite3.h lib/libsqlite3.a)
+        if(NOT EXISTS "${AEVIX_SQLITE_PREFIX}/${required}")
+            message(FATAL_ERROR "SQLite provider prefix lacks ${required}")
+        endif()
+    endforeach()
+    add_library(aevix-sqlite STATIC src/aevix_sqlite.c src/aevix_sqlite_bridge.c)
+    target_include_directories(aevix-sqlite PRIVATE "${AEVIX_SQLITE_PREFIX}/include")
+    set_target_properties(aevix-sqlite PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/sqlite")
+    configure_file("${AEVIX_SQLITE_PREFIX}/lib/libsqlite3.a"
+                   "${CMAKE_BINARY_DIR}/sqlite/libsqlite3.a" COPYONLY)
 endif()
 
 llvm_map_components_to_libnames(llvm_libs core executionengine orcjit native)

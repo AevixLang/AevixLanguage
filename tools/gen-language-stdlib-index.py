@@ -7,7 +7,8 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PARAMETERS = r"(?:<[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*>)?"
+TYPE_PARAMETER = r"[A-Za-z_]\w*(?:\s*:\s*[A-Za-z_]\w*)?"
+PARAMETERS = rf"(?:<\s*{TYPE_PARAMETER}(?:\s*,\s*{TYPE_PARAMETER})*\s*>)?"
 FUNCTION = re.compile(r"^(?:pub\s+)?func\s+([A-Za-z_]\w*)" + PARAMETERS +
                       r"\s*\([^\n]*?\)(?:\s*:\s*[^\n{]+)?\s*(?=\{)")
 TYPE = re.compile(r"^(?:pub\s+)?(?:struct|enum)\s+([A-Za-z_]\w*)(" + PARAMETERS + r")")

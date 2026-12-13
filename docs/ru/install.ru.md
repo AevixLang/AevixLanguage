@@ -2,9 +2,8 @@
 
 [English](../install.md) · [Версионные справочники](../language/README.ru.md)
 
-После публикации [файлов v0.18.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.18.0)
-команда ниже устанавливает именно Aevix 0.18.0. Версия
-[0.17.0](../install.md#aevix-0170-signed-component-installation) доступна отдельно.
+Команда ниже устанавливает [Aevix 0.19.0](https://github.com/AevixLang/AevixLanguage/releases/tag/v0.19.0). Версия
+[0.18.0](../install.md#aevix-0180-signed-component-installation) доступна отдельно.
 Для сборки исходников см. [руководство](../../README.md#getting-started).
 
 В macOS ARM64 нужен SDK Apple и системный линковщик; для Ubuntu 24.04 x86-64
@@ -15,7 +14,7 @@
 ```sh
 (
   set -eu
-  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.18.0
+  base=https://github.com/AevixLang/AevixLanguage/releases/download/v0.19.0
   temp=$(mktemp -d)
   trap 'rm -rf "$temp"' EXIT
   curl -fsSL --proto '=https' --proto-redir '=https' "$base/install-aevix.sh" -o "$temp/install.sh"

@@ -56,9 +56,9 @@ func _line_end(input: string, start: int, available: int): int {
     return -1;
 }
 
-func _incomplete(end: int, available: int, start: int): Result<RequestHead, HeadIssue> {
+func _incomplete(end: int, available: int, start: int, at_cap: bool): Result<RequestHead, HeadIssue> {
     if (end == -2) { return _issue(HeadCode.Header, start); }
-    if (available == head_limit()) { return _issue(HeadCode.HeadLimit, available); }
+    if (at_cap) { return _issue(HeadCode.HeadLimit, available); }
     return _issue(HeadCode.NeedMore, available);
 }
 
@@ -96,15 +96,40 @@ func _valid_host(host: string): bool {
     }
 }
 
-pub func parse_request_head(input: string, body_limit: int): Result<RequestHead, HeadIssue> {
-    if (body_limit < 0 || body_limit > max_body_limit()) { return _issue(HeadCode.BodyLimit, 0); }
+struct ConnectionOptions { close: bool, keep_alive: bool }
+
+func _connection_options(input: string, begin: int, end: int, options: ref ConnectionOptions): int {
+    let v = begin;
+    while (true) {
+        while (v < end && (byte_at(input, v) == 32 || byte_at(input, v) == 9)) { v += 1; }
+        let first = v;
+        while (v < end && _token(byte_at(input, v))) { v += 1; }
+        if (v == first) { return first; }
+        if (_field_is(input, first, v, "close")) { options.close = true; }
+        if (_field_is(input, first, v, "keep-alive")) { options.keep_alive = true; }
+        // This profile neither upgrades nor lets hop-by-hop options hide framing fields.
+        if (_field_is(input, first, v, "upgrade") || _field_is(input, first, v, "host") ||
+            _field_is(input, first, v, "content-length") || _field_is(input, first, v, "transfer-encoding") ||
+            _field_is(input, first, v, "expect")) { return first; }
+        while (v < end && (byte_at(input, v) == 32 || byte_at(input, v) == 9)) { v += 1; }
+        if (v == end) { return -1; }
+        if (byte_at(input, v) != 44) { return v; }
+        v += 1;
+    }
+    return v;
+}
+
+func _parse_request_head(input: string, offset: int, body_limit: int,
+                         classify_connection: bool, options: ref ConnectionOptions): Result<RequestHead, HeadIssue> {
+    if (body_limit < 0 || body_limit > max_body_limit()) { return _issue(HeadCode.BodyLimit, offset); }
     let available = len(input);
-    if (available > head_limit()) { available = head_limit(); }
-    let first = _line_end(input, 0, available);
-    if (first < 0) { return _incomplete(first, available, 0); }
-    let method_end = 0;
+    if (available - offset > head_limit()) { available = offset + head_limit(); }
+    let at_cap = available - offset == head_limit();
+    let first = _line_end(input, offset, available);
+    if (first < 0) { return _incomplete(first, available, offset, at_cap); }
+    let method_end = offset;
     while (method_end < first && _token(byte_at(input, method_end))) { method_end += 1; }
-    if (method_end == 0 || method_end > 32 || method_end == first || byte_at(input, method_end) != 32) {
+    if (method_end == offset || method_end - offset > 32 || method_end == first || byte_at(input, method_end) != 32) {
         return _issue(HeadCode.RequestLine, method_end);
     }
     let target_start = method_end + 1;
@@ -125,11 +150,11 @@ pub func parse_request_head(input: string, body_limit: int): Result<RequestHead,
     let fields = 0;
     while (true) {
         let line = _line_end(input, start, available);
-        if (line < 0) { return _incomplete(line, available, start); }
+        if (line < 0) { return _incomplete(line, available, start, at_cap); }
         if (line == start) {
             if (http11 && len(host) == 0) { return _issue(HeadCode.Host, start); }
             return Result<RequestHead, HeadIssue>.Ok(RequestHead {
-                substr(input, 0, method_end),
+                substr(input, offset, method_end - offset),
                 substr(input, target_start, target_end - target_start),
                 http11, host, length, line + 2
             });
@@ -168,6 +193,9 @@ pub func parse_request_head(input: string, body_limit: int): Result<RequestHead,
                 if (length > body_limit) { return _issue(HeadCode.BodyLimit, v); }
                 v += 1;
             }
+        } else if (classify_connection && _field_is(input, start, name_end, "connection")) {
+            let problem = _connection_options(input, begin, end, ref options);
+            if (problem >= 0) { return _issue(HeadCode.Header, problem); }
         } else if (_field_is(input, start, name_end, "transfer-encoding") ||
             _field_is(input, start, name_end, "expect") || _field_is(input, start, name_end, "upgrade")) {
             return _issue(HeadCode.Unsupported, start);
@@ -175,6 +203,59 @@ pub func parse_request_head(input: string, body_limit: int): Result<RequestHead,
         start = line + 2;
     }
     return _issue(HeadCode.Header, start);
+}
+
+pub func parse_request_head(input: string, body_limit: int): Result<RequestHead, HeadIssue> {
+    let ignored = ConnectionOptions { false, false };
+    return _parse_request_head(input, 0, body_limit, false, ref ignored);
+}
+
+pub enum FrameCode { NeedMore, End, Truncated, InvalidArgument, InvalidHead }
+pub struct FrameIssue { code: FrameCode, head_code: HeadCode, position: int }
+pub struct RequestFrame {
+    method: string,
+    target: string,
+    http11: bool,
+    host: string,
+    body_bytes: int,
+    body_start: int,
+    next_offset: int,
+    keep_alive: bool
+}
+
+func _frame_issue(code: FrameCode, head_code: HeadCode, position: int): Result<RequestFrame, FrameIssue> {
+    return Result<RequestFrame, FrameIssue>.Err(FrameIssue { code, head_code, position });
+}
+
+// Parse exactly one request from a caller-owned buffer. Body bytes and all
+// trailing bytes remain in that buffer; the parser never consumes a socket.
+pub func parse_request_frame(input: string, offset: int, body_limit: int, eof: bool): Result<RequestFrame, FrameIssue> {
+    let size = len(input);
+    if (offset < 0 || offset > size) { return _frame_issue(FrameCode.InvalidArgument, HeadCode.NeedMore, offset); }
+    if (body_limit < 0 || body_limit > max_body_limit()) {
+        return _frame_issue(FrameCode.InvalidArgument, HeadCode.BodyLimit, offset);
+    }
+    if (offset == size && eof) { return _frame_issue(FrameCode.End, HeadCode.NeedMore, offset); }
+    let options = ConnectionOptions { false, false };
+    match (_parse_request_head(input, offset, body_limit, true, ref options)) {
+        case Result.Err(problem): {
+            if (problem.code != HeadCode.NeedMore) {
+                return _frame_issue(FrameCode.InvalidHead, problem.code, problem.position);
+            }
+            if (eof) { return _frame_issue(FrameCode.Truncated, HeadCode.NeedMore, problem.position); }
+            return _frame_issue(FrameCode.NeedMore, HeadCode.NeedMore, problem.position);
+        }
+        case Result.Ok(head): {
+            if (size - head.body_start < head.body_bytes) {
+                if (eof) { return _frame_issue(FrameCode.Truncated, HeadCode.NeedMore, size); }
+                return _frame_issue(FrameCode.NeedMore, HeadCode.NeedMore, size);
+            }
+            return Result<RequestFrame, FrameIssue>.Ok(RequestFrame {
+                head.method, head.target, head.http11, head.host, head.body_bytes, head.body_start,
+                head.body_start + head.body_bytes, !options.close && (head.http11 || options.keep_alive)
+            });
+        }
+    }
 }
 
 pub enum ExchangeCode { InvalidArgument, TimedOut, Io, Truncated, InvalidHead }
@@ -387,4 +468,339 @@ pub func write_response(session: Session, status: int, content_type: string,
         }
         case Result.Err(problem): { return Result<bool, ExchangeIssue>.Err(problem); }
     }
+}
+
+pub enum ReaderPhase { Active, End, Close, Limited, Stopped }
+pub enum ReaderCode {
+    End, Closed, RequestLimit, InvalidArgument, IdleTimeout, RequestTimeout, Io, Truncated, InvalidHead, ResponsePending
+}
+pub struct ReaderIssue { code: ReaderCode, head_code: HeadCode, position: int }
+pub struct PersistentReader {
+    token: int,
+    body_limit: int,
+    idle_ms: int,
+    request_ms: int,
+    remaining: int,
+    bytes: u8[],
+    used: int,
+    phase: ReaderPhase
+}
+pub struct BufferedRequest {
+    method: string,
+    target: string,
+    http11: bool,
+    host: string,
+    body: string,
+    can_continue: bool
+}
+
+func _reader_limits(token: int, body_limit: int, idle_ms: int, request_ms: int, requests: int): bool {
+    return token > 0 && body_limit >= 0 && body_limit <= max_body_limit() &&
+        idle_ms >= 1 && idle_ms <= 600000 && request_ms >= 1 && request_ms <= 600000 &&
+        requests >= 1 && requests <= 64;
+}
+
+// The connection owner remains responsible for closing it. Exactly one
+// reader borrows it; the owner must not copy or concurrently use the reader.
+pub func borrow_persistent_tcp(session: Session, body_limit: int, idle_ms: int,
+                               request_ms: int, request_cap: int): PersistentReader {
+    if (!_reader_limits(session.token, body_limit, idle_ms, request_ms, request_cap)) {
+        let empty: u8[] = [];
+        return PersistentReader { session.token, body_limit, idle_ms, request_ms, request_cap, empty, 0, ReaderPhase.Active };
+    }
+    return PersistentReader {
+        session.token, body_limit, idle_ms, request_ms, request_cap, new u8[head_limit()], 0, ReaderPhase.Active
+    };
+}
+
+func _reader_deadline(timeout_ms: int): i64 {
+    let now = clock.monotonic_ns();
+    let budget = to_i64(timeout_ms) * to_i64(1000000);
+    if (now < to_i64(0) || now > to_i64(9223372036854775807) - budget) { return to_i64(-1); }
+    return now + budget;
+}
+
+// Positive is bytes read; zero is EOF; -1 is timeout; -2 is transport/clock
+// failure; -3 is invalid connection/argument. No arena value crosses here.
+func _reader_receive(token: int, buffer: u8[], at: int, want: int, deadline: i64): int {
+    let now = clock.monotonic_ns();
+    if (deadline < to_i64(0) || now < to_i64(0)) { return -2; }
+    if (now >= deadline) { return -1; }
+    let left = deadline - now;
+    let ms = to_int(left / to_i64(1000000));
+    if (left % to_i64(1000000) != to_i64(0)) { ms += 1; }
+    let n = -2;
+    epoch {
+        match (net.receive(net.Connection { token }, want, ms)) {
+            case net.ReceiveOutcome.Data(data): {
+                let size = len(data);
+                if (size > 0 && size <= want) {
+                    let i = 0;
+                    while (i < size) {
+                        buffer[at + i] = to_u8(byte_at(data, i));
+                        i += 1;
+                    }
+                    n = size;
+                }
+            }
+            case net.ReceiveOutcome.End: { n = 0; }
+            case net.ReceiveOutcome.Failed(kind): {
+                if (kind == net.NetError.TimedOut) { n = -1; }
+                if (kind == net.NetError.InvalidArgument) { n = -3; }
+            }
+        }
+    }
+    return n;
+}
+
+func _reader_issue(code: ReaderCode, head: HeadCode, position: int): Result<BufferedRequest, ReaderIssue> {
+    return Result<BufferedRequest, ReaderIssue>.Err(ReaderIssue { code, head, position });
+}
+
+func _reader_stop(reader: ref PersistentReader, code: ReaderCode, head: HeadCode,
+                  position: int): Result<BufferedRequest, ReaderIssue> {
+    reader.phase = ReaderPhase.Stopped;
+    reader.used = 0;
+    return _reader_issue(code, head, position);
+}
+
+func _reader_recv_issue(reader: ref PersistentReader, size: int, idle: bool): Result<BufferedRequest, ReaderIssue> {
+    if (size == 0) { return _reader_stop(ref reader, ReaderCode.Truncated, HeadCode.NeedMore, -1); }
+    if (size == -1) {
+        if (idle) { return _reader_stop(ref reader, ReaderCode.IdleTimeout, HeadCode.NeedMore, -1); }
+        return _reader_stop(ref reader, ReaderCode.RequestTimeout, HeadCode.NeedMore, -1);
+    }
+    if (size == -3) { return _reader_stop(ref reader, ReaderCode.InvalidArgument, HeadCode.NeedMore, -1); }
+    return _reader_stop(ref reader, ReaderCode.Io, HeadCode.NeedMore, -1);
+}
+
+// Copy unread bytes down only after a fully validated request. Never read
+// beyond the declared remainder of a body once the head is known.
+func _reader_finish(reader: ref PersistentReader, consumed: int, permits_reuse: bool): bool {
+    reader.remaining -= 1;
+    if (!permits_reuse || reader.remaining == 0) {
+        if (!permits_reuse) { reader.phase = ReaderPhase.Close; }
+        else { reader.phase = ReaderPhase.Limited; }
+        reader.used = 0;
+        return false;
+    }
+    let i = 0;
+    while (i < reader.used - consumed) {
+        reader.bytes[i] = reader.bytes[consumed + i];
+        i += 1;
+    }
+    reader.used = i;
+    return true;
+}
+
+pub func read_next_request(reader: ref PersistentReader): Result<BufferedRequest, ReaderIssue> {
+    if (reader.phase == ReaderPhase.End) { return _reader_issue(ReaderCode.End, HeadCode.NeedMore, -1); }
+    if (reader.phase == ReaderPhase.Limited) { return _reader_issue(ReaderCode.RequestLimit, HeadCode.NeedMore, -1); }
+    if (reader.phase != ReaderPhase.Active) { return _reader_issue(ReaderCode.Closed, HeadCode.NeedMore, -1); }
+    if (!_reader_limits(reader.token, reader.body_limit, reader.idle_ms, reader.request_ms, reader.remaining) ||
+        len(reader.bytes) != head_limit() || reader.used < 0 || reader.used > len(reader.bytes)) {
+        return _reader_stop(ref reader, ReaderCode.InvalidArgument, HeadCode.NeedMore, -1);
+    }
+
+    if (reader.used == 0) {
+        let read = _reader_receive(reader.token, reader.bytes, 0, 4096, _reader_deadline(reader.idle_ms));
+        if (read == 0) {
+            reader.phase = ReaderPhase.End;
+            return _reader_issue(ReaderCode.End, HeadCode.NeedMore, -1);
+        }
+        if (read < 0) { return _reader_recv_issue(ref reader, read, true); }
+        reader.used = read;
+    }
+
+    // One deadline for head and body, including all subsequent receives.
+    let deadline = _reader_deadline(reader.request_ms);
+    if (deadline < to_i64(0)) { return _reader_stop(ref reader, ReaderCode.Io, HeadCode.NeedMore, -1); }
+    let scan = 0;
+    let head_bytes = 0;
+    while (head_bytes == 0) {
+        while (reader.used - scan >= 4 && head_bytes == 0) {
+            if (to_int(reader.bytes[scan]) == 13 && to_int(reader.bytes[scan + 1]) == 10 &&
+                to_int(reader.bytes[scan + 2]) == 13 && to_int(reader.bytes[scan + 3]) == 10) {
+                head_bytes = scan + 4;
+            }
+            scan += 1;
+        }
+        if (head_bytes == 0) {
+            let want = len(reader.bytes) - reader.used;
+            if (want == 0) {
+                return _reader_stop(ref reader, ReaderCode.InvalidHead, HeadCode.HeadLimit, reader.used);
+            }
+            if (want > 4096) { want = 4096; }
+            let read = _reader_receive(reader.token, reader.bytes, reader.used, want, deadline);
+            if (read <= 0) { return _reader_recv_issue(ref reader, read, false); }
+            reader.used += read;
+        }
+    }
+
+    let options = ConnectionOptions { false, false };
+    match (_parse_request_head(string_from_bytes(reader.bytes, head_bytes), 0, reader.body_limit, true, ref options)) {
+        case Result.Err(problem): {
+            return _reader_stop(ref reader, ReaderCode.InvalidHead, problem.code, problem.position);
+        }
+        case Result.Ok(head): {
+            let in_buffer = reader.used - head_bytes;
+            if (in_buffer > head.body_bytes) { in_buffer = head.body_bytes; }
+            let body = "";
+            if (head.body_bytes > 0) {
+                let bytes = new u8[head.body_bytes];
+                let copied = 0;
+                while (copied < in_buffer) {
+                    bytes[copied] = reader.bytes[head_bytes + copied];
+                    copied += 1;
+                }
+                while (copied < len(bytes)) {
+                    let want = len(bytes) - copied;
+                    if (want > 4096) { want = 4096; }
+                    let read = _reader_receive(reader.token, bytes, copied, want, deadline);
+                    if (read <= 0) { return _reader_recv_issue(ref reader, read, false); }
+                    copied += read;
+                }
+                body = string_from_bytes(bytes, len(bytes));
+            }
+            let ready = _reader_finish(ref reader, head_bytes + in_buffer, !options.close && (head.http11 || options.keep_alive));
+            return Result<BufferedRequest, ReaderIssue>.Ok(BufferedRequest {
+                head.method, head.target, head.http11, head.host, body, ready
+            });
+        }
+    }
+}
+
+pub enum ExchangePhase { Read, Respond, Closed }
+pub enum ResponseCode { NoRequest, Closed, InvalidArgument, TimedOut, Io }
+pub struct ResponseIssue { code: ResponseCode, bytes_sent: int }
+pub struct ResponseCompletion { can_continue: bool, bytes_sent: int }
+pub struct PersistentSession {
+    reader: PersistentReader,
+    phase: ExchangePhase,
+    http11: bool,
+    head_only: bool,
+    connect_method: bool,
+    allow_reuse: bool
+}
+
+// This owns protocol state, but borrows the socket from the caller.
+pub func borrow_exchange_tcp(session: Session, body_limit: int, idle_ms: int,
+                             request_ms: int, request_cap: int): PersistentSession {
+    let reader = borrow_persistent_tcp(session, body_limit, idle_ms, request_ms, request_cap);
+    return PersistentSession { reader, ExchangePhase.Read, false, false, false, false };
+}
+
+pub func read_exchange_request(session: ref PersistentSession): Result<BufferedRequest, ReaderIssue> {
+    if (session.phase == ExchangePhase.Respond) {
+        return _reader_issue(ReaderCode.ResponsePending, HeadCode.NeedMore, -1);
+    }
+    if (session.phase != ExchangePhase.Read) {
+        return _reader_issue(ReaderCode.Closed, HeadCode.NeedMore, -1);
+    }
+    let next = read_next_request(ref session.reader);
+    match (next) {
+        case Result.Ok(req): {
+            session.phase = ExchangePhase.Respond;
+            session.http11 = req.http11;
+            session.head_only = req.method == "HEAD";
+            session.connect_method = req.method == "CONNECT";
+            session.allow_reuse = req.can_continue;
+        }
+        case Result.Err(problem): { session.phase = ExchangePhase.Closed; }
+    }
+    return next;
+}
+
+func _response_issue(code: ResponseCode, sent: int): Result<ResponseCompletion, ResponseIssue> {
+    return Result<ResponseCompletion, ResponseIssue>.Err(ResponseIssue { code, sent });
+}
+
+func _response_metadata_valid(status: int, content_type: string, length: int, connect_method: bool): bool {
+    if (status < 200 || status > 599 || length < 0 || length > max_body_limit()) { return false; }
+    // A successful CONNECT would turn the connection into a tunnel.
+    if (connect_method && status < 300) { return false; }
+    if ((status == 204 || status == 205 || status == 304) && length != 0) { return false; }
+    if (len(content_type) == 0 || len(content_type) > 160 ||
+        byte_at(content_type, 0) == 32 || byte_at(content_type, len(content_type) - 1) == 32) { return false; }
+    let i = 0;
+    while (i < len(content_type)) {
+        let c = byte_at(content_type, i);
+        if (c < 32 || c > 126) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+func _exchange_response_head(status: int, content_type: string, length: int, http11: bool, reuse: bool): string {
+    let version = "HTTP/1.0";
+    if (http11) { version = "HTTP/1.1"; }
+    let connection = "close";
+    if (reuse) { connection = "keep-alive"; }
+    let header = version + " " + _decimal(status) + " \r\nConnection: " + connection + "\r\n";
+    if (status != 204 && status != 304) {
+        header = header + "Content-Length: " + _decimal(length) + "\r\n";
+    }
+    if (status != 204 && status != 205 && status != 304) {
+        header = header + "Content-Type: " + content_type + "\r\n";
+    }
+    return header + "\r\n";
+}
+
+// Positive short syscall writes advance within the remaining budget. A zero
+// write, failure or expired budget never gets mistaken for a full response.
+func _exchange_send(token: int, bytes: string, deadline: i64, total: ref int): int {
+    let at = 0;
+    while (at < len(bytes)) {
+        let now = clock.monotonic_ns();
+        if (now < to_i64(0)) { return -2; }
+        if (now >= deadline) { return -1; }
+        let left = deadline - now;
+        let ms = to_int(left / to_i64(1000000));
+        if (left % to_i64(1000000) != to_i64(0)) { ms += 1; }
+        let want = len(bytes) - at;
+        if (want > 4096) { want = 4096; }
+        let step = -2;
+        epoch {
+            match (net.send_chunk(net.Connection { token }, substr(bytes, at, want), ms)) {
+                case Result.Ok(n): { if (n > 0 && n <= want) { step = n; } }
+                case Result.Err(problem): { if (problem == net.NetError.TimedOut) { step = -1; } }
+            }
+        }
+        if (step < 0) { return step; }
+        at += step;
+        total += step;
+    }
+    return 0;
+}
+
+// Render and write one complete final response. The application cannot
+// claim keep-alive after either request policy, cap, or write failure closed it.
+pub func send_exchange_response(session: ref PersistentSession, status: int, content_type: string,
+                                body: string, force_close: bool, timeout_ms: int): Result<ResponseCompletion, ResponseIssue> {
+    if (session.phase == ExchangePhase.Closed) { return _response_issue(ResponseCode.Closed, 0); }
+    if (session.phase != ExchangePhase.Respond) { return _response_issue(ResponseCode.NoRequest, 0); }
+    session.phase = ExchangePhase.Closed;
+    if (timeout_ms < 1 || timeout_ms > 600000 ||
+        !_response_metadata_valid(status, content_type, len(body), session.connect_method)) {
+        session.reader.used = 0;
+        return _response_issue(ResponseCode.InvalidArgument, 0);
+    }
+    let reuse = session.allow_reuse && !force_close;
+    let header = _exchange_response_head(status, content_type, len(body), session.http11, reuse);
+    let deadline = _reader_deadline(timeout_ms);
+    if (deadline < to_i64(0)) {
+        session.reader.used = 0;
+        return _response_issue(ResponseCode.Io, 0);
+    }
+    let sent = 0;
+    let result = _exchange_send(session.reader.token, header, deadline, ref sent);
+    if (result == 0 && !session.head_only) { result = _exchange_send(session.reader.token, body, deadline, ref sent); }
+    if (result != 0) {
+        session.reader.used = 0;
+        if (result == -1) { return _response_issue(ResponseCode.TimedOut, sent); }
+        return _response_issue(ResponseCode.Io, sent);
+    }
+    if (reuse) { session.phase = ExchangePhase.Read; }
+    else { session.reader.used = 0; }
+    return Result<ResponseCompletion, ResponseIssue>.Ok(ResponseCompletion { reuse, sent });
 }

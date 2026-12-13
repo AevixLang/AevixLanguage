@@ -1,0 +1,3 @@
+pub struct Order { amount: i64, description: string }
+pub struct Customer { active: bool, priority: int }
+pub struct Batch { orders: Order[], customer: Customer }

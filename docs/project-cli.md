@@ -56,6 +56,18 @@ is an error. Selected tests still run in manifest order. The timeout applies
 to each test executable, not to the compiler, and does not stop the next
 test from running. Omit it or use `0` for no time limit.
 
+Add `--isolate` to run each selected test executable in a fresh, empty
+temporary working directory. Relative runtime files from one test do not
+appear in the next. The runner removes its test directory after success,
+failure, or a `--timeout` deadline. Source files, imports, and expected
+stdout fixtures still resolve against the project. Without the flag the
+executable runs in the project directory as before.
+
+This changes only the working directory. It does not sandbox filesystem,
+network, environment, or child-process access. Use it for trusted tests
+that should not share relative runtime files.
+[Русская документация](ru/project-test-isolation.ru.md).
+
 ## Format source
 
 ```sh
@@ -92,7 +104,11 @@ files = ["tests/read_bad_save.aev"]
 
 The stdout fixture is a regular file inside the project. Its bytes, including
 the final newline, must match exactly. Output is checked rather than printed
-when this expectation is set. Stderr is unchanged. The capture limit is
+when this expectation is set. On a mismatch, stderr shows the first differing
+line and byte column (both starting at 1), short surrounding context, and
+`- want` / `+ got` excerpts. The first quoted byte is the one that differs;
+escape sequences make control and binary bytes visible, and `<EOF>` denotes
+the end of output. Program stderr is still passed through. The capture limit is
 4 MiB per test; an oversized response fails. If an exit status is not listed,
 the test must exit normally with zero as before. A signal, timeout, or compiler
 failure does not satisfy an expected exit status.
@@ -118,13 +134,16 @@ Commands may run from the root or a member:
 
 ```sh
 aevix workspace list
+aevix workspace check
 aevix workspace build
 aevix workspace test --member apps/demo
 aevix workspace sync --locked --offline
 ```
 
-List, build and test use the explicit member order. Use `--member` for one
-project. Build/test do not install dependencies. Sync uses the ordinary
+List, check, build and test use the explicit member order. Use `--member` for
+one project. Check runs the normal project semantic check for each entry,
+reports all failed members, and does not link or install anything. Build and
+test also do not install dependencies. Sync uses the ordinary
 package manager, requires `--locked`, and does not change lockfiles.
 A workspace run uses one toolchain; a member pinned to a different version
 is reported before any member is built, tested, or installed.

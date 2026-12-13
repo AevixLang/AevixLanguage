@@ -49,12 +49,22 @@ COMP_WORDS=(aevix pkg cache clean --dr); COMP_CWORD=4
 _aevix_complete; printf '%s\n' "${COMPREPLY[@]}"
 COMP_WORDS=(aevix build --mode rel); COMP_CWORD=3
 _aevix_complete; printf '%s\n' "${COMPREPLY[@]}"
+COMP_WORDS=(aevix test --is); COMP_CWORD=2
+_aevix_complete; printf '%s\n' "${COMPREPLY[@]}"
+COMP_WORDS=(aevix test --format json --is); COMP_CWORD=4
+_aevix_complete; printf '%s\n' "${COMPREPLY[@]}"
+COMP_WORDS=(aevix +0.19.0 json-c); COMP_CWORD=2
+_aevix_complete; printf '%s\n' "${COMPREPLY[@]}"
+COMP_WORDS=(aevix json-codec --ro); COMP_CWORD=2
+_aevix_complete; printf '%s\n' "${COMPREPLY[@]}"
+COMP_WORDS=(aevix json-codec --root Batch -o out.aev --h); COMP_CWORD=6
+_aevix_complete; printf '%s\n' "${COMPREPLY[@]}"
 COMP_WORDS=(aevix run main.aev -- --s); COMP_CWORD=4
 _aevix_complete; [[ ${#COMPREPLY[@]} == 0 ]]
 `)
 	cmd := exec.Command(bash)
 	cmd.Stdin = &script
-	if result, err := cmd.CombinedOutput(); err != nil || string(result) != "clean\n--dry-run\nrelease\n" {
+	if result, err := cmd.CombinedOutput(); err != nil || string(result) != "clean\n--dry-run\nrelease\n--isolate\n--isolate\njson-codec\n--root\n--help\n" {
 		t.Fatalf("bash completion: %v: %s", err, result)
 	}
 }

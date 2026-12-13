@@ -123,6 +123,38 @@ func TestAddDetectsVersionAndWritesLock(t *testing.T) {
 	}
 }
 
+func TestAddPathFromAliasedProjectRemainsRelativeToPhysicalLock(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "deep", "source", "app")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "project-link")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Skipf("cannot create a symlink for this test: %v", err)
+	}
+	dep := makeDepDir(t, base, "sibling", "1.2.3")
+	t.Chdir(project)
+	t.Setenv("PWD", alias)
+	if err := cmdInit([]string{"app"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdAdd([]string{"sibling", "--path", dep}); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := readLock(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := lock.Dependencies["sibling"].Path
+	if filepath.IsAbs(path) || filepath.Join(project, path) != dep {
+		t.Fatalf("lock path %q from physical project %q does not address %q", path, project, dep)
+	}
+}
+
 func TestAddExplicitVersionOverridesDetection(t *testing.T) {
 	dir := makeProject(t)
 	cmdInit([]string{"app"})

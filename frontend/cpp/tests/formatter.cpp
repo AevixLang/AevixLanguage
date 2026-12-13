@@ -24,6 +24,16 @@ int main() {
         if (format_source("func id < T >(value:T):T{return value;}\n"
                           "let n=id < int >(2); print n> 1,n<3;\n") !=
             "func id<T>(value: T): T { return value; }\nlet n = id<int>(2); print n > 1, n < 3;\n") return 5;
+        const std::string context_input =
+            "func load():Result < Option < int >,err.ContextError < Problem > >{\n"
+            "return Result < Option < int >,err.ContextError < Problem > >.Ok(Option<int>.None);\n"
+            "}\n";
+        const std::string context_expected =
+            "func load(): Result<Option<int>, err.ContextError<Problem>> {\n"
+            "    return Result<Option<int>, err.ContextError<Problem>>.Ok(Option<int>.None);\n"
+            "}\n";
+        if (format_source(context_input) != context_expected ||
+            format_source(context_expected) != context_expected) return 6;
         if (format_source("\t \n") != "" ||
             format_source("   // only comment") != "// only comment\n") return 2;
         try {

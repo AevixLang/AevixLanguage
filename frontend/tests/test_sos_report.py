@@ -99,3 +99,38 @@ def test_sos_report_rejects_nonoptimized_or_partial_build(tmp_path):
         result = invoke(tmp_path, "build", "--sos-report", *args)
         assert result.returncode != 0 and "sos" in result.stderr.lower()
         assert PREFIX not in (result.stdout + result.stderr)
+
+
+def test_sos_report_explains_why_counted_loop_hints_were_withheld(tmp_path):
+    source = tmp_path / "reasons.aev"
+    source.write_text("""
+func identity(x: int): int { return x; }
+func compare(n: int): int {
+    let count = 0;
+    for (let a: int = 0; a < 3; a += 1) { count += a; }
+    for (let b: int = 0; b < n; b += 1) { count += b; }
+    for (let c: int = 0; c < 5; c += 1) { count += identity(c); }
+    for (let d: int = 0; d < 4; d += 1) { count += d; }
+    while (count < 21) { count += 1; }
+    let items: int[2] = [0, 1];
+    for item in items { count += item; }
+    return count;
+}
+print compare(2);
+""")
+    entry = [str(source)]
+    plain = invoke(tmp_path, "build", *entry)
+    assert plain.returncode == 0, (plain.stdout, plain.stderr)
+    key = hashlib.sha1(os.fsencode(source.resolve())).hexdigest()[:12]
+    binary = tmp_path / "aevix-build" / key / "program"
+    before = subprocess.run([binary], capture_output=True, timeout=10)
+    r = report(invoke(tmp_path, "build", *entry, "--sos-report"))
+    assert r["loop_hints_injected"] == 1
+    assert r["loop_hint_reasons"] == {
+        "other_loop": 2, "count_unproven": 1, "body_unproven": 1, "short_trip": 1
+    }
+    assert sum(r["loop_hint_reasons"].values()) == r["fallbacks"]["loop_hints_unproven"]
+    after = subprocess.run([binary], capture_output=True, timeout=10)
+    assert (before.returncode, before.stdout, before.stderr) == (
+        after.returncode, after.stdout, after.stderr
+    ) == (0, b"22\n", b"")

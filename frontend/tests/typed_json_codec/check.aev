@@ -1,0 +1,27 @@
+import "./batch_codec.aev" as batches;
+
+func report(problem: batches.JsonIssue) {
+    print problem.code;
+    print problem.path;
+    print problem.offset;
+}
+func use_batch(value: batches.Batch) {
+    match (batches.encode(value)) {
+        case Result.Ok(text): { print text; }
+        case Result.Err(problem): { report(problem); exit(2); }
+    }
+}
+
+let source = read("input.json");
+if (source == "invalid-encoder-test" || source == "encoder-budget-test") {
+    let bytes: u8[] = [to_u8(255)];
+    if (source == "encoder-budget-test") { bytes = new u8[175000]; }
+    let item = batches.Order { to_i64(23), string_from_bytes(bytes, len(bytes)) };
+    let orders: batches.Order[] = [item];
+    let customer = batches.Customer { true, 0 };
+    use_batch(batches.Batch { orders, customer });
+} else {
+    let result = batches.decode(source);
+    if (!result.ok) { report(result.error); exit(1); }
+    use_batch(result.value);
+}

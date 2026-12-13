@@ -44,3 +44,37 @@ def test_jobcheck_from_locked_workspace(tmp_path):
     assert (result.returncode, result.stdout, result.stderr) == (0, payload.encode(), b"")
     result = run_program(100, "import time; time.sleep(3)")
     assert (result.returncode, result.stdout, result.stderr) == (124, b"", b"jobcheck: timed out\n")
+
+
+def test_workspace_check_all_members_and_report_failure(tmp_path):
+    project = tmp_path / "workspace"
+    project.mkdir()
+    (project / "aevix.workspace.toml").write_text(
+        '[workspace]\nmembers = ["broken", "ok"]\n', encoding="utf-8"
+    )
+    for name in ("broken", "ok"):
+        member = project / name
+        member.mkdir()
+        (member / "aevix.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "1.0.0"\n[build]\nentry = "main.aev"\n',
+            encoding="utf-8",
+        )
+    (project / "broken/main.aev").write_text("print missing_name;\n", encoding="utf-8")
+    (project / "ok/main.aev").write_text("print 42;\n", encoding="utf-8")
+    args = [CLI, "workspace", "check"]
+    proc = subprocess.run(args, cwd=project, capture_output=True, timeout=30)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout.splitlines()[0] == b"==> broken"
+    assert b"==> ok" in proc.stdout
+    assert b"undefined variable" in proc.stderr
+    assert b"broken/main.aev:1:7" in proc.stderr
+    assert b"1 of 2 workspace members failed" in proc.stderr
+
+    proc = subprocess.run(
+        [*args, "--member", "ok"], cwd=project / "broken", capture_output=True, timeout=30
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout.startswith(b"==> ok\n")
+    assert b"==> broken" not in proc.stdout
+    assert not list(project.rglob("aevix.lock"))
+    assert not list(project.rglob(".aevix"))

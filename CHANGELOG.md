@@ -4,7 +4,38 @@ All notable changes to Aevix are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) principles and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.19.0] — 2026-12-13
+
+### Added
+
+- `aevix workspace check` checks all listed project entries without building or fetching dependencies.
+- Text test failures show a bounded byte diff when stdout differs; JSON output keeps its existing schema.
+
+- `std:hash_map` adds specialized maps with integer and nominal record keys,
+  explicit hash/equality contracts, and distinct missing/inserted/replaced states.
+- Match the optional payload of a `Result<Option<T>, E>` directly in statement
+  arms. `std:errors` adds context without losing the underlying typed cause.
+- `aevix json-codec` generates strict JSON readers and writers for supported
+  public records; errors identify a member path and, when decoding, a byte offset.
+- Scalar task pools support typed timed waits and opt-in cooperative cancellation.
+- Readiness polling and bounded persistent HTTP/1.x over TCP, with separate
+  reader and writer deadlines.
+- The [loopback HTTP example](examples/http-reactor/) demonstrates that a
+  client sending a body slowly does not stall unrelated clients. The
+  [CSV importer example](examples/csv-invoices/) uses bounded workers and
+  publishes no partial report when a later row fails.
+- Optional native SQLite support links only when used. The separately
+  versioned driver is a package, not part of the standard library.
+- `aevix test --isolate` uses private temporary working directories; nested
+  value-only record debug metadata and SOS decision reports cover more cases.
+
+### Fixed
+
+- A standalone `operation()?;` is evaluated and runs active cleanup on failure.
+- Scalar task intrinsics resolve worker names after module privacy renaming.
+
+[0.19.0 reference](docs/language/0.19.0/README.md) ·
+[Migration from 0.18.0](docs/language/0.19.0/CHANGES.md)
 
 ## [0.18.0] — 2026-12-13
 

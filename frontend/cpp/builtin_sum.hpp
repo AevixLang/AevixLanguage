@@ -39,8 +39,8 @@ inline bool is_builtin_sum(const std::string& kind) {
     return kind == "Result" || kind == "Option";
 }
 
-// Split only top-level commas. The grammar limits nesting to a single
-// Option within a Result; the helper also bounds parsing of internal input.
+// Split only top-level commas. The grammar permits one level of nested
+// applications in designated Result positions; bound internal input as well.
 inline std::optional<BuiltinSum> read_applied_type(const std::string& text) {
     const auto left = text.find('<');
     if (left == std::string::npos || text.back() != '>') return {};

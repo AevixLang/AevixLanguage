@@ -1,0 +1,7 @@
+[package]
+name = "http_reactor"
+version = "0.1.0"
+entry = "main.aev"
+
+[build]
+entry = "main.aev"

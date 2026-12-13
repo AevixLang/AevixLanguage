@@ -1,0 +1,57 @@
+import "std:net" as net;
+
+func exercise(): Result<int, net.NetError> {
+    let l = net.listen_loopback(net.Family.IPv4, 0, 4)?;
+    defer net.close_listener_on_exit(l);
+    let at = net.local_port(l)?;
+    let watches: net.Watch[] = [net.watch_listener(l)];
+    let ready: net.Ready[] = [net.Ready { true, true, true, true }];
+    let first = net.wait_ready(watches, ready, 0)?;
+    assert(first == 0 && !ready[0].readable && !ready[0].writable && !ready[0].hangup && !ready[0].failed);
+
+    let client = net.connect_literal(net.Family.IPv4, "127.0.0.1", at, 1000)?;
+    defer net.close_connection_on_exit(client);
+    let waiting = net.wait_ready(watches, ready, 1000)?;
+    assert(waiting == 1 && ready[0].readable && !ready[0].writable);
+    let peer = net.accept(l, 0)?;
+    defer net.close_connection_on_exit(peer);
+    let pair: net.Watch[] = [net.watch_connection(peer, true, false), net.watch_connection(client, false, true)];
+    let events: net.Ready[] = [net.Ready { true, true, true, true }, net.Ready { false, false, false, false }];
+    let writable = net.wait_ready(pair, events, 0)?;
+    assert(writable == 1 && !events[0].readable && events[1].writable);
+
+    let sent = net.send_chunk(client, "abc", 1000)?;
+    assert(sent == 3);
+    let closed = net.close_connection(client)?;
+    assert(closed);
+    let still_waiting: net.Watch[] = [net.watch_connection(peer, true, false)];
+    let count = net.wait_ready(still_waiting, ready, 1000)?;
+    assert(count == 1 && ready[0].readable);
+    match (net.receive(peer, 3, 0)) {
+        case net.ReceiveOutcome.Data(data): { assert(data == "abc"); }
+        default: { exit(3); }
+    }
+    let ending = net.wait_ready(still_waiting, ready, 1000)?;
+    assert(ending == 1 && (ready[0].readable || ready[0].hangup));
+    match (net.receive(peer, 3, 0)) {
+        case net.ReceiveOutcome.End: {}
+        default: { exit(4); }
+    }
+    match (net.wait_ready(pair, events, 0)) {
+        case Result.Ok(unexpected): { exit(5); }
+        case Result.Err(problem): {
+            assert(problem == net.NetError.InvalidArgument && !events[0].readable && events[1].writable);
+        }
+    }
+    let duplicate: net.Watch[] = [net.watch_connection(peer, true, false), net.watch_connection(peer, false, true)];
+    match (net.wait_ready(duplicate, events, 0)) {
+        case Result.Ok(unexpected): { exit(6); }
+        case Result.Err(problem): { assert(problem == net.NetError.InvalidArgument); }
+    }
+    return Result<int, net.NetError>.Ok(0);
+}
+
+match (exercise()) {
+    case Result.Ok(code): { print "tcp readiness ok"; }
+    case Result.Err(problem): { print problem; exit(7); }
+}

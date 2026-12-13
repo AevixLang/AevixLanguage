@@ -185,7 +185,7 @@ def test_tagged_enum_semantics():
             assert diagnostic.encode() in result.stderr, (name, result.stderr)
 
 
-def run_native_examples(examples):
+def run_native_examples(examples, files=None):
     for name, (code, expected) in examples.items():
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)
@@ -197,6 +197,8 @@ def run_native_examples(examples):
                 "func failed(): Outcome {return Outcome.Err(Failure.Denied);}\n",
                 encoding="utf-8",
             )
+            for filename, contents in (files or {}).items():
+                (directory / filename).write_text(contents, encoding="utf-8")
             source, tree = parse_example(directory, code)
             success(BUILD / "aevix-sema", tree, source, cwd=directory)
             ir = directory / "main.ll"

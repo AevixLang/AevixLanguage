@@ -9,18 +9,21 @@
 
 namespace aevix_task_policy {
 enum class Value { invalid, word, boolean };
-enum class PoolArg { int_value, word_value, worker, word_ref };
+enum class PoolArg { int_value, word_value, worker, cooperative_worker, word_ref };
 inline std::vector<PoolArg> pool_args(const std::string& name) {
     using A = PoolArg;
-    if (name == "task_pool_open" || name == "task_cancel") return {A::int_value,A::int_value};
+    if (name == "task_pool_open" || name == "task_cancel" || name == "task_request_cancel") return {A::int_value,A::int_value};
     if (name == "task_submit_i64") return {A::int_value,A::worker,A::word_value};
+    if (name == "task_submit_cooperative_i64") return {A::int_value,A::cooperative_worker,A::word_value};
     if (name == "task_take_i64") return {A::int_value,A::int_value,A::word_ref};
+    if (name == "task_wait_i64_for") return {A::int_value,A::int_value,A::int_value,A::word_ref};
     if (name == "task_pool_close") return {A::int_value};
     return {};
 }
 struct Locals {
     std::map<std::string, Value> names;
     std::set<std::string> readonly;
+    bool cooperative=false;
 };
 inline Value scalar(const std::string& ty) {
     if (ty == "i64") return Value::word;
@@ -64,8 +67,11 @@ inline Value expression(const std::shared_ptr<Expr>& e, const Locals& scope, uns
     if (auto* n=dynamic_cast<const Not*>(e.get())) return get(n->value)==Value::boolean?Value::boolean:Value::invalid;
     if (auto* n=dynamic_cast<const And*>(e.get())) return get(n->left)==Value::boolean && get(n->right)==Value::boolean?Value::boolean:Value::invalid;
     if (auto* n=dynamic_cast<const Or*>(e.get())) return get(n->left)==Value::boolean && get(n->right)==Value::boolean?Value::boolean:Value::invalid;
-    if (auto* c=dynamic_cast<const Call*>(e.get()))
+    if (auto* c=dynamic_cast<const Call*>(e.get())) {
         if (c->callee=="to_i64" && c->args.size()==1 && c->explicit_ref_args.empty() && get(c->args[0])==Value::word) return Value::word;
+        if (scope.cooperative && c->callee=="task_cancel_pending" && c->args.empty() && c->explicit_ref_args.empty())
+            return Value::boolean;
+    }
     return Value::invalid;
 }
 
@@ -101,12 +107,13 @@ inline bool block(const Block& b, Locals scope, unsigned nesting=0) {
     return true;
 }
 
-inline bool admits(const FuncDecl& f) {
+inline bool admits(const FuncDecl& f, bool cooperative=false) {
     if (f.params.size()!=1 || f.params[0].is_ref || f.params[0].var_type!="i64" ||
         f.return_type!="i64" || !f.body || f.body->body.empty()) return false;
     const auto& last=f.body->body.back();
     if (!last || last->kind!=Stmt::Kind::Return) return false;
     Locals scope;
+    scope.cooperative=cooperative;
     scope.names.emplace(f.params[0].name,Value::word);
     return block(*f.body,scope);
 }

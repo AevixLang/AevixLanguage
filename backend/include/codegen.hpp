@@ -23,6 +23,7 @@ private:
     std::map<std::string, llvm::Function*> functions;
     std::set<std::string> native_functions_;
     std::set<std::string> scalar_task_functions_;
+    std::set<std::string> cooperative_task_functions_;
     std::vector<std::map<std::string, llvm::Value*>> named_values;
     std::vector<std::map<std::string, llvm::Type*>> named_types;
     // Semantic type names for variables (e.g. "int", "i64", "u8", "Color").
@@ -61,10 +62,15 @@ private:
     int hot_depth_ = 0;
     bool sos_mode_ = false;
     bool sos_report_ = false;
+    enum class LoopHintFallback { OtherLoop, CountUnproven, BodyUnproven, ShortTrip };
     struct SosSummary {
         unsigned hot_bounds_elided = 0;
         unsigned loop_hints_injected = 0;
         unsigned loop_hints_withheld = 0;
+        unsigned loop_hint_other_loop = 0;
+        unsigned loop_hint_count_unproven = 0;
+        unsigned loop_hint_body_unproven = 0;
+        unsigned loop_hint_short_trip = 0;
         unsigned hot_loop_not_proven = 0;
         unsigned scratch_sites = 0;
         unsigned scratch_bytes = 0;
@@ -208,7 +214,7 @@ private:
                         const std::string& source, unsigned line);
     void debug_statement(const Stmt& statement);
     llvm::DIType* debug_scalar_type(const std::string& name, llvm::Type* ty);
-    llvm::DIType* debug_record_type(const std::string& name, llvm::Type* ty);
+    llvm::DIType* debug_record_type(const std::string& name, llvm::Type* ty, unsigned depth = 0);
     void debug_variable(const std::string& name, const std::string& type_name,
                         llvm::Value* storage, unsigned parameter = 0);
     void debug_local(const std::string& name);
@@ -390,7 +396,8 @@ public:
     bool block_has_terminator(llvm::BasicBlock* bb);
     // Attach loop optimization metadata (vectorize, unroll) to a back-edge
     // branch when inside a hot region.
-    void attach_hot_loop_metadata(llvm::Instruction* br, bool force=false);
+    void attach_hot_loop_metadata(llvm::Instruction* br, bool force,
+        LoopHintFallback fallback = LoopHintFallback::OtherLoop);
     // Emit @llvm.prefetch(ptr, 0, 3, 1) to bring data into L1 cache. Only in
     // hot straight-line code: a prefetch inside a loop body is a call, and any
     // call blocks vectorization of that loop.

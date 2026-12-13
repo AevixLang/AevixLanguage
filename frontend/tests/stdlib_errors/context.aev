@@ -1,0 +1,73 @@
+import "std:errors" as errors;
+import "std:fs" as fs;
+enum Problem { Missing, Unreadable }
+
+func cleanup(mark: int) { print mark; }
+
+func read_number(mode: int): Result<int, Problem> {
+    print "read";
+    if (mode == 0) { return Result<int, Problem>.Ok(42); }
+    if (mode == 1) { return Result<int, Problem>.Err(Problem.Missing); }
+    return Result<int, Problem>.Err(Problem.Unreadable);
+}
+
+func describe(path: string): string {
+    print "context";
+    return "loading " + path;
+}
+func load(mode: int): Result<string, errors.ContextError<Problem>> {
+    defer cleanup(9);
+    defer cleanup(7);
+    let number = errors.with_context<int, Problem>(read_number(mode), describe("save.json"))?;
+    return Result<string, errors.ContextError<Problem>>.Ok(to_str(number));
+}
+
+func show(actual: Result<string, errors.ContextError<Problem>>) {
+    match (actual) {
+        case Result.Ok(value): { print value; }
+        case Result.Err(problem): {
+            print problem.context;
+            match (problem.cause) {
+                case Problem.Missing: { print "missing"; }
+                case Problem.Unreadable: { print "unreadable"; }
+            }
+        }
+    }
+}
+
+func show_optional(actual: Result<Option<int>, errors.ContextError<Problem>>) {
+    match (actual) {
+        case Result.Ok(value): {
+            match (value) {
+                case Option.Some(n): { print n; }
+                case Option.None: { print "none"; }
+            }
+        }
+        case Result.Err(problem): { print problem.context; }
+    }
+}
+
+show(load(0));
+show(load(1));
+show(load(2));
+show_optional(Result<Option<int>, errors.ContextError<Problem>>.Ok(Option<int>.Some(73)));
+let wide = errors.with_context<int, i64>(Result<int, i64>.Err(10000000001), "wide cause");
+match (wide) {
+    case Result.Ok(value): { print value; }
+    case Result.Err(problem): { print problem.cause; }
+}
+
+func inspect_with_path(path: string): Result<fs.Info, errors.ContextError<fs.Error>> {
+    return errors.with_context<fs.Info, fs.Error>(fs.inspect(path), "inspecting " + path);
+}
+func show_path(path: string) {
+    match (inspect_with_path(path)) {
+        case Result.Ok(info): { print info.kind; }
+        case Result.Err(problem): {
+            print problem.context;
+            print problem.cause;
+        }
+    }
+}
+show_path(".");
+show_path("missing-entry");

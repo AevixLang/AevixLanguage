@@ -1,16 +1,10 @@
-# Aevix 0.18.0 release scope
+# Aevix 0.19.0 release scope
 
-No new syntax, mandatory GC, global
-scheduler, Forge switch or implied compatibility with other standard libraries.
+- [Changelog](../CHANGELOG.md) · [Reference](language/0.19.0/README.md) · [Migration from 0.18](language/0.19.0/CHANGES.md)
+- [Список изменений](ru/CHANGELOG.ru.md) · [Справочник](language/0.19.0/README.ru.md)
+- [Native SQLite provider](sqlite-provider-build.md) · [Installation](install.md)
 
-- [Release reference](language/0.18.0/README.md) and [migration](language/0.18.0/CHANGES.md).
-- [Справочник](language/0.18.0/README.ru.md) и [изменения](language/0.18.0/CHANGES.ru.md).
-- [Coverage and remaining work](stdlib-roadmap.md), [changelog](../CHANGELOG.md)
-  and [installation](install.md).
-
-Release acceptance: exact versioned source and API inventory, full native
-compiler tests, and clean signed full/split install acceptance on macOS ARM64
-and Linux x86-64, including a TLS consumer, verified dependency fetch and real
-application workflows. Update release claims only when the exact candidate
-closes those gates. Coverage ideas, including additional math, are not listed
-as shipped here without matching source, documentation and tests.
+This release keeps LLVM as the default. It includes bounded timed waits and
+cooperative cancellation, not general-purpose async/await. The external
+SQLite driver is not part of the standard library. The loopback HTTP example
+demonstrates bounded independent clients, not a production HTTP server.

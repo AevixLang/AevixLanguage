@@ -5,6 +5,7 @@
 #include "lexer.hpp"
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace aevix {
 
@@ -16,13 +17,20 @@ public:
     explicit GenericCallInference(const Program& program) {
         for (const auto& stmt : program.body) {
             if (const auto* f = std::get_if<FuncDecl>(&stmt->node))
-                functions_.emplace(f->name, Function{f->params, f->type_parameters, f->return_type});
+                register_function(*f);
             if (const auto* s = std::get_if<StructDecl>(&stmt->node)) {
-                if (s->type_parameters.empty())
+                if (s->type_parameters.empty()) {
                     for (const auto& field : s->fields) fields_[s->name][field.name] = field.var_type;
+                } else {
+                    generic_records_.insert(s->name);
+                }
             }
         }
         scopes_.emplace_back();
+    }
+
+    void register_function(const FuncDecl& fn) {
+        functions_.emplace(fn.name, Function{fn.params, fn.type_parameters, fn.return_type});
     }
 
     void statement(const StmtPtr& stmt) {
@@ -85,6 +93,7 @@ private:
         std::optional<std::string> returned;
     };
     std::map<std::string, Function> functions_;
+    std::set<std::string> generic_records_;
     std::map<std::string, std::map<std::string, std::string>> fields_;
     std::vector<std::map<std::string, std::string>> scopes_;
 
@@ -160,19 +169,43 @@ private:
                               ": " + detail + "; supply explicit <...>", node.line, node.col);
         };
         if (actual.size() != fn.params.size()) fail("wrong number of arguments");
-        for (std::size_t i = 0; i < actual.size(); ++i) {
-            auto name = fn.params[i].var_type.value_or("");
-            auto value = actual[i];
-            if (name.size() >= 2 && name.compare(name.size() - 2, 2, "[]") == 0) {
-                name.resize(name.size() - 2);
-                value = array_item(value);
-            }
-            if (value.empty() || value.find_first_of("<>[]") != std::string::npos) continue;
+        const auto bind = [&](const std::string& name, const std::string& value) {
+            if (value.empty() || value.find_first_of("<>[]") != std::string::npos) return;
             if (std::find(fn.type_parameters.begin(), fn.type_parameters.end(), name) ==
-                    fn.type_parameters.end()) continue;
+                    fn.type_parameters.end()) return;
             const auto [it, inserted] = bindings.emplace(name, value);
             if (!inserted && it->second != value)
                 fail("conflicting types " + it->second + " and " + value + " for " + name);
+        };
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            auto name = fn.params[i].var_type.value_or("");
+            const auto& value = actual[i];
+            if (const auto shape = read_applied_type(name)) {
+                // Inference can inspect a single matching nominal application,
+                // but must not infer from layout, a different constructor, or
+                // a partially incompatible spelling with fixed arguments.
+                if (!generic_records_.count(shape->kind)) continue;
+                const auto concrete = read_applied_type(value);
+                if (!concrete || concrete->kind != shape->kind ||
+                    concrete->arguments.size() != shape->arguments.size()) continue;
+                bool compatible = true;
+                for (std::size_t j = 0; j < shape->arguments.size(); ++j) {
+                    const auto& part = shape->arguments[j];
+                    if (std::find(fn.type_parameters.begin(), fn.type_parameters.end(), part) ==
+                            fn.type_parameters.end() && part != concrete->arguments[j]) {
+                        compatible = false;
+                        break;
+                    }
+                }
+                if (!compatible) continue;
+                for (std::size_t j = 0; j < shape->arguments.size(); ++j)
+                    bind(shape->arguments[j], concrete->arguments[j]);
+            } else if (name.size() >= 2 && name.compare(name.size() - 2, 2, "[]") == 0) {
+                name.resize(name.size() - 2);
+                bind(name, array_item(value));
+            } else {
+                bind(name, value);
+            }
         }
         BuiltinSum application{call.callee, {}};
         for (const auto& parameter : fn.type_parameters) {

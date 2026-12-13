@@ -110,3 +110,11 @@ In toolchains that provide the unified CLI, `aevix pkg` delegates to the
 package manager from the same installation. For example,
 `aevix pkg cache list` and `aevix-pm cache list` work the same way. Scripts
 using `aevix-pm` do not need to migrate.
+
+### Read a transitive dependency conflict
+
+The resolver does not silently choose another version or source. When an
+incoming requirement and the root lock disagree, the diagnostic shows both
+paths. For example, `app -> importer -> codec` may require version 1 while
+the root requirement `app -> codec` pins version 2. Update the requirements
+to agree, then update the lock explicitly.

@@ -13,7 +13,7 @@ _aevix() {
     section=${words[start+2]}
     previous=${words[CURRENT-1]}
     if (( CURRENT == start )); then
-        opts=(new build run test check fmt workspace doctor clean bench pkg cache toolchain update completions --version)
+        opts=(new build run test check fmt workspace json-codec doctor clean bench pkg cache toolchain update completions --version)
     elif [[ $previous == --format && $cmd == check ]]; then
         opts=(json)
     elif [[ $previous == --format && $cmd == test ]]; then
@@ -33,8 +33,9 @@ _aevix() {
             check) opts=(--project --format) ;;
             run) opts=(-v --sos --) ;;
             fmt) opts=(--check --stdin --help) ;;
-            test) opts=(--filter --timeout --format --help) ;;
-            workspace) opts=(list build test sync) ;;
+            json-codec) opts=(--root -o --help) ;;
+            test) opts=(--filter --timeout --format --isolate --help) ;;
+            workspace) opts=(list check build test sync) ;;
         esac
     elif [[ $cmd == pkg && $action == cache ]] && (( CURRENT == start+2 )); then
         opts=(info path list clean)
@@ -51,14 +52,15 @@ _aevix() {
             check/*) opts=(--project --format) ;;
             run/*) opts=(-v --sos --) ;;
             fmt/*) opts=(--check --stdin --help) ;;
-            test/*) opts=(--filter --timeout --format --help) ;;
+            json-codec/*) opts=(--root -o --help) ;;
+            test/*) opts=(--filter --timeout --format --isolate --help) ;;
             workspace/sync/*) opts=(--member --locked --offline) ;;
             workspace/*) opts=(--member) ;;
         esac
     fi
     (( ${#opts} )) && compadd -- "${opts[@]}"
-    case $cmd in build|check|run|fmt)
-        case $previous in --format|--mode|--stage) ;; *) _files ;; esac
+    case $cmd in build|check|run|fmt|json-codec)
+        case $previous in --format|--mode|--stage|--root) ;; *) _files ;; esac
     esac
 }
 _aevix "$@"

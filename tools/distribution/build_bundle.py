@@ -15,6 +15,8 @@ import subprocess
 import tarfile
 import tempfile
 
+from build_locked_sqlite import source_lock
+
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ("aevix-frontend", "aevix-sema", "aevix-backend", "runtime.o")
 CLI = ("aevix", "aevix-pm", "aevix-family", "aevix-toolchain", "aevix-install")
@@ -189,6 +191,56 @@ def stage_tls_provider(source, stage, version, upstream_sha256, license_path):
     return {"openssl_version": version, "source_sha256": upstream_sha256, "files": hashes}
 
 
+SQLITE_ARCHIVES = ("libaevix-sqlite.a", "libsqlite3.a")
+SQLITE_INSTALL = Path("libexec/aevix/sqlite")
+SQLITE_NOTICE = Path("share/aevix/licenses/SQLite.txt")
+SQLITE_PROVENANCE = Path("share/aevix/licenses/SQLite-provenance.json")
+SQLITE_ARCHIVE_LIMIT = 16 << 20
+
+
+def stage_sqlite_provider(source, compiled_provider, stage, target):
+    """Stage SQLite only on explicit request and against the pinned static build."""
+    if compiled_provider is None:
+        return None
+    proof = compiled_provider / "provider.json"
+    if not proof.is_file() or proof.is_symlink() or proof.stat().st_size > 4096:
+        raise ValueError("missing bounded SQLite build provenance")
+    expected = source_lock()
+    meta = json.loads(proof.read_text(encoding="utf-8"))
+    machine = {"darwin-arm64": "Darwin-arm64", "linux-amd64": "Linux-x86_64"}[target]
+    if (not isinstance(meta, dict) or set(meta) != set(expected) | {"target", "static_sha256"}
+            or any(meta[key] != value for key, value in expected.items()) or meta["target"] != machine
+            or not isinstance(meta["static_sha256"], str)
+            or not re.fullmatch(r"[a-f0-9]{64}", meta["static_sha256"])):
+        raise ValueError("SQLite build provenance does not match the pinned provider or target")
+    if not source.is_dir() or source.is_symlink() or {p.name for p in source.iterdir()} != set(SQLITE_ARCHIVES):
+        raise ValueError("SQLite staging must contain exactly the glue and SQLite static archives")
+    files = {SQLITE_INSTALL / name: source / name for name in SQLITE_ARCHIVES}
+    for path in files.values():
+        try:
+            tls_input(path, SQLITE_ARCHIVE_LIMIT, archive=True)
+        except ValueError as exc:
+            raise ValueError(f"invalid SQLite static archive: {exc}") from exc
+    if digest(source / "libsqlite3.a") != meta["static_sha256"]:
+        raise ValueError("SQLite link archive differs from the verified build")
+    files[SQLITE_PROVENANCE] = proof
+    if any((stage / path).exists() or (stage / path).is_symlink() for path in [*files, SQLITE_NOTICE]):
+        raise ValueError("SQLite payload was already staged")
+    for path, origin in files.items():
+        dest = stage / path
+        copy(origin, dest)
+        dest.chmod(0o644)
+    notice = stage / SQLITE_NOTICE
+    notice.write_text("SQLite deliverable: public-domain dedication.\n"
+                      "Upstream: https://sqlite.org/copyright.html\n", encoding="utf-8")
+    notice.chmod(0o644)
+    return {
+        "sqlite_version": meta["version"],
+        "source_sha3_256": meta["archive_sha3_256"],
+        "files": {p.as_posix(): digest(stage / p) for p in [*files, SQLITE_NOTICE]},
+    }
+
+
 # Keep LLVM tools and their shared loader libraries together. Unpacking the
 # core and this component into one staging root reproduces the full layout.
 LLVM_COMPONENT_PATHS = ("libexec/aevix/lib", "libexec/aevix/llvm")
@@ -326,6 +378,8 @@ def main():
     p.add_argument("--openssl-version", default="", help="exact upstream OpenSSL 3 version for staged TLS")
     p.add_argument("--openssl-source-sha256", default="", help="verified OpenSSL upstream source archive SHA-256")
     p.add_argument("--openssl-license", type=Path, help="public OpenSSL notice matching the staged provider")
+    p.add_argument("--sqlite-provider", type=Path,
+                   help="explicit output of build_locked_sqlite.py used to build the SQLite adapter")
     a = p.parse_args()
     if a.catalog_public_key and not re.fullmatch(r"[a-f0-9]{64}", a.catalog_public_key):
         p.error("invalid catalog public key")
@@ -401,6 +455,13 @@ def main():
                 ROOT / "backend" / "build" / "unicode" / "libaevix-unicode.a", stage)
         except (OSError, ValueError, KeyError) as exc:
             p.error(str(exc))
+        try:
+            sqlite = stage_sqlite_provider(
+                ROOT / "backend" / "build" / "sqlite", a.sqlite_provider, stage, target)
+        except (OSError, ValueError, KeyError) as exc:
+            p.error(str(exc))
+        if sqlite is not None:
+            install_metadata["sqlite"] = sqlite
         (share / "install.json").write_text(json.dumps(install_metadata, sort_keys=True) + "\n")
         notices = share / "licenses"
         copy(ROOT / "LICENSE", notices / "Aevix.txt")
