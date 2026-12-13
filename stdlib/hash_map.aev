@@ -1,0 +1,187 @@
+pub enum MapError { WrongEpoch, InvalidStorage, AtCapacity }
+pub enum MapWrite { Inserted, Replaced }
+
+pub struct Map<K: MapKey,V> {
+    keys: K[], values: V[], hashes: i64[], states: int[],
+    size: int, owner_epoch: i64
+}
+
+pub func new_map<K: MapKey,V>(): Map<K,V> {
+    return Map<K,V> {
+        new K[16], new V[16], new i64[16], new int[16], 0, arena_epoch_id()
+    };
+}
+
+func _map_max_capacity(): int { return 1048576; }
+
+func _map_valid_shape<K: MapKey,V>(map: Map<K,V>): bool {
+    let cap = len(map.states);
+    return cap >= 16 && cap <= _map_max_capacity() && map.size >= 0 &&
+        map.size <= cap * 3 / 4 && len(map.keys) == cap &&
+        len(map.values) == cap && len(map.hashes) == cap;
+}
+
+func _map_home(hash: i64, capacity: int): int {
+    // Normalize only the bounded remainder to avoid negating the minimum i64.
+    let index = to_int(hash % to_i64(capacity));
+    if (index < 0) { return index + capacity; }
+    return index;
+}
+
+func _map_open_slot(states: int[], start: int): int {
+    let cap = len(states);
+    let at = start;
+    let distance = 0;
+    while (distance < cap) {
+        if (states[at] == 0) { return at; }
+        at = (at + 1) % cap;
+        distance += 1;
+    }
+    return -1;
+}
+
+func _map_slot<K: MapKey,V>(map: Map<K,V>, key: K, hash: i64): int {
+    let cap = len(map.states);
+    let at = _map_home(hash, cap);
+    let distance = 0;
+    while (distance < cap) {
+        if (map.states[at] == 0) { return at; }
+        if (map.hashes[at] == hash && K.map_equal(map.keys[at], key)) { return at; }
+        at = (at + 1) % cap;
+        distance += 1;
+    }
+    return -1;
+}
+
+func _map_grow<K: MapKey,V>(map: ref Map<K,V>, capacity: int): bool {
+    let next = Map<K,V> {
+        new K[capacity], new V[capacity], new i64[capacity], new int[capacity],
+        map.size, map.owner_epoch
+    };
+    let slot = 0;
+    while (slot < len(map.states)) {
+        if (map.states[slot] == 1) {
+            let hash = map.hashes[slot];
+            let at = _map_open_slot(next.states, _map_home(hash, capacity));
+            if (at < 0) { return false; }
+            next.keys[at] = map.keys[slot];
+            next.values[at] = map.values[slot];
+            next.hashes[at] = hash;
+            next.states[at] = 1;
+        }
+        slot += 1;
+    }
+    map.keys = next.keys;
+    map.values = next.values;
+    map.hashes = next.hashes;
+    map.states = next.states;
+    return true;
+}
+
+pub func map_len<K: MapKey,V>(map: Map<K,V>): Result<int, MapError> {
+    if (map.owner_epoch != arena_epoch_id()) {
+        return Result<int, MapError>.Err(MapError.WrongEpoch);
+    }
+    if (!_map_valid_shape<K,V>(map)) {
+        return Result<int, MapError>.Err(MapError.InvalidStorage);
+    }
+    return Result<int, MapError>.Ok(map.size);
+}
+
+pub func map_get<K: MapKey,V>(map: Map<K,V>, key: K): Result<Option<V>, MapError> {
+    if (map.owner_epoch != arena_epoch_id()) {
+        return Result<Option<V>, MapError>.Err(MapError.WrongEpoch);
+    }
+    if (!_map_valid_shape<K,V>(map)) {
+        return Result<Option<V>, MapError>.Err(MapError.InvalidStorage);
+    }
+    let slot = _map_slot<K,V>(map, key, K.map_hash(key));
+    if (slot < 0 || map.states[slot] == 0) {
+        return Result<Option<V>, MapError>.Ok(Option<V>.None);
+    }
+    return Result<Option<V>, MapError>.Ok(Option<V>.Some(map.values[slot]));
+}
+
+pub func map_put<K: MapKey,V>(map: ref Map<K,V>, key: K, value: V): Result<MapWrite, MapError> {
+    if (map.owner_epoch != arena_epoch_id()) {
+        return Result<MapWrite, MapError>.Err(MapError.WrongEpoch);
+    }
+    if (!_map_valid_shape<K,V>(map)) {
+        return Result<MapWrite, MapError>.Err(MapError.InvalidStorage);
+    }
+    let hash = K.map_hash(key);
+    let slot = _map_slot<K,V>(map, key, hash);
+    if (slot >= 0 && map.states[slot] == 1) {
+        map.values[slot] = value;
+        return Result<MapWrite, MapError>.Ok(MapWrite.Replaced);
+    }
+    let cap = len(map.states);
+    if (map.size >= cap * 3 / 4) {
+        if (cap >= _map_max_capacity()) {
+            return Result<MapWrite, MapError>.Err(MapError.AtCapacity);
+        }
+        let next_capacity = min(cap * 2, _map_max_capacity());
+        if (!_map_grow<K,V>(ref map, next_capacity)) {
+            return Result<MapWrite, MapError>.Err(MapError.InvalidStorage);
+        }
+        slot = _map_open_slot(map.states, _map_home(hash, next_capacity));
+    }
+    if (slot < 0) { return Result<MapWrite, MapError>.Err(MapError.InvalidStorage); }
+    map.keys[slot] = key;
+    map.values[slot] = value;
+    map.hashes[slot] = hash;
+    map.states[slot] = 1;
+    map.size += 1;
+    return Result<MapWrite, MapError>.Ok(MapWrite.Inserted);
+}
+
+pub func map_remove<K: MapKey,V>(map: ref Map<K,V>, key: K): Result<Option<V>, MapError> {
+    if (map.owner_epoch != arena_epoch_id()) {
+        return Result<Option<V>, MapError>.Err(MapError.WrongEpoch);
+    }
+    if (!_map_valid_shape<K,V>(map)) {
+        return Result<Option<V>, MapError>.Err(MapError.InvalidStorage);
+    }
+    let slot = _map_slot<K,V>(map, key, K.map_hash(key));
+    if (slot < 0 || map.states[slot] == 0) {
+        return Result<Option<V>, MapError>.Ok(Option<V>.None);
+    }
+    let removed = map.values[slot];
+    let cap = len(map.states);
+    let hole = slot;
+    let scan = (slot + 1) % cap;
+    let distance = 1;
+    // Shift only keys whose probe passes through the vacancy, even on wrap.
+    while (distance < cap && map.states[scan] == 1) {
+        let home = _map_home(map.hashes[scan], cap);
+        if ((hole + cap - home) % cap < (scan + cap - home) % cap) {
+            map.keys[hole] = map.keys[scan];
+            map.values[hole] = map.values[scan];
+            map.hashes[hole] = map.hashes[scan];
+            map.states[hole] = 1;
+            hole = scan;
+        }
+        scan = (scan + 1) % cap;
+        distance += 1;
+    }
+    map.states[hole] = 0;
+    map.size -= 1;
+    return Result<Option<V>, MapError>.Ok(Option<V>.Some(removed));
+}
+
+pub func map_clear<K: MapKey,V>(map: ref Map<K,V>): Result<int, MapError> {
+    if (map.owner_epoch != arena_epoch_id()) {
+        return Result<int, MapError>.Err(MapError.WrongEpoch);
+    }
+    if (!_map_valid_shape<K,V>(map)) {
+        return Result<int, MapError>.Err(MapError.InvalidStorage);
+    }
+    let previous = map.size;
+    let slot = 0;
+    while (slot < len(map.states)) {
+        map.states[slot] = 0;
+        slot += 1;
+    }
+    map.size = 0;
+    return Result<int, MapError>.Ok(previous);
+}
