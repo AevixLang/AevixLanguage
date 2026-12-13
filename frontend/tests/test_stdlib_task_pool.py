@@ -176,3 +176,51 @@ def test_cooperative_scalar_boundary(tmp_path, body, call, message):
     source.write_text(f"func worker(n: i64): i64 {{ {body} }}\n{call}\n")
     p = subprocess.run([CLI, "check", source], capture_output=True, text=True, timeout=25)
     assert p.returncode != 0 and message in p.stderr, p
+
+
+@pytest.mark.parametrize("flags", [
+    ["--mode", "debug"], ["--mode", "release"], ["--mode", "release", "--sos"],
+])
+def test_private_worker_tracks_module_mangling(tmp_path, flags):
+    # The same private source name in two modules must not cross-bind.
+    module = """
+import "std:task" as task;
+func worker(n: i64): i64 { return n + to_i64(DELTA); }
+func cooperative(n: i64): i64 {
+    if (task_cancel_pending()) { return to_i64(0); }
+    return n + to_i64(DELTA);
+}
+pub func run(n: i64): i64 {
+    let p = task.open(2, 2);
+    defer task.close_on_exit(p);
+    let first = task_submit_i64(p, worker, n);
+    let second = task_submit_cooperative_i64(p, cooperative, n);
+    let left: i64 = 0;
+    let right: i64 = 0;
+    let a = task.wait_i64_for(p, first, 5000, ref left);
+    let b = task.wait_i64_for(p, second, 5000, ref right);
+    assert(a == task.WaitStatus.Ready);
+    assert(b == task.WaitStatus.Ready);
+    return left + right;
+}
+pub func pair(n: i64): i64 {
+    let left: i64 = 0;
+    let right: i64 = 0;
+    assert(task_pair_i64(worker, n, n, ref left, ref right) == 0);
+    return left + right;
+}
+"""
+    (tmp_path / "left.aev").write_text(module.replace("DELTA", "1"))
+    (tmp_path / "right.aev").write_text(module.replace("DELTA", "10"))
+    (tmp_path / "main.aev").write_text("""
+import "./left.aev" as l;
+import "./right.aev" as r;
+print l.run(to_i64(2)), r.run(to_i64(2)), l.pair(to_i64(2)), r.pair(to_i64(2));
+""")
+    (tmp_path / "aevix.toml").write_text('[build]\nentry = "main.aev"\n')
+    exe = tmp_path / "private-worker"
+    built = subprocess.run([CLI, "build", *flags, "-o", exe], cwd=tmp_path,
+                           capture_output=True, timeout=90)
+    assert built.returncode == 0, built.stderr.decode(errors="replace")
+    checked = subprocess.run([exe], cwd=tmp_path, capture_output=True, timeout=12)
+    assert (checked.returncode, checked.stdout, checked.stderr) == (0, b"6 24 6 24\n", b"")

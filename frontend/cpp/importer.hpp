@@ -83,6 +83,12 @@ struct RenameScope {
     std::set<std::string> names{};
     const RenameFn* map_key_calls = nullptr;
     RenameSite* site = nullptr;
+    const RenameFn* task_worker_names = nullptr;
+    const RenameFn* active_task_worker_names() const {
+        for (auto* scope = this; scope; scope = scope->parent)
+            if (scope->task_worker_names) return scope->task_worker_names;
+        return nullptr;
+    }
     RenameSite* active_site() const {
         for (auto* scope = this; scope; scope = scope->parent)
             if (scope->site) return scope->site;
@@ -149,6 +155,7 @@ inline void rename_expr_node(ExprVariant& node, const RenameFn& fn, const Rename
         rename_expr(n->size, fn, scope);
     } else if (auto* c = std::get_if<Call>(&node)) {
         const auto key_call = scope ? scope->map_key_call(c->callee) : "";
+        const auto original_callee = c->callee;
         if (!key_call.empty()) {
             c->callee = key_call;
         } else if (read_applied_type(c->callee)) {
@@ -160,6 +167,21 @@ inline void rename_expr_node(ExprVariant& node, const RenameFn& fn, const Rename
                 std::string owner = c->callee.substr(0, dot);
                 rename_type(fn, owner);
                 c->callee = owner + c->callee.substr(dot);
+            }
+        }
+        // These intrinsics take a function name, not a first-class value.
+        // Follow declaration mangling in that one position; do not rename
+        // ordinary variables, scalar arguments, or ref output storage.
+        if (scope && c->callee == original_callee) {
+            const auto* workers = scope->active_task_worker_names();
+            const auto index = c->callee == "task_pair_i64" ? 0u
+                : c->callee == "task_submit_i64" || c->callee == "task_submit_cooperative_i64" ? 1u
+                : c->args.size();
+            if (workers && index < c->args.size()) {
+                if (auto* v = std::get_if<Variable>(&c->args[index]->node)) {
+                    const auto mapped = (*workers)(v->name);
+                    if (!mapped.empty()) v->name = mapped;
+                }
             }
         }
         for (auto& arg : c->args) rename_expr(arg, fn, scope);
@@ -295,6 +317,7 @@ inline void rename_stmt(StmtPtr& s, const RenameFn& fn, const RenameScope* scope
         RenameScope parameters{nullptr};
         parameters.map_key_calls = &preserve_key_calls;
         parameters.site = scope ? scope->active_site() : nullptr;
+        parameters.task_worker_names = scope ? scope->active_task_worker_names() : nullptr;
         for (const auto& p : f->params) parameters.names.insert(p.name);
         rename_stmts(f->body, function_scope, &parameters);
     } else if (auto* st = std::get_if<StructDecl>(&s->node)) {
@@ -730,7 +753,9 @@ private:
             const auto it = private_names.find(name);
             return it == private_names.end() ? "" : it->second;
         };
-        rename_stmts(stmts, lookup);
+        RenameScope module{nullptr};
+        module.task_worker_names = &lookup;
+        rename_stmts(stmts, lookup, &module);
     }
 
     // prefix_module renames a module's exported declarations to `<alias>__<name>`
@@ -746,7 +771,9 @@ private:
             auto it = exported.find(n);
             return it == exported.end() ? "" : it->second;
         };
-        rename_stmts(decls, fn);
+        RenameScope module{nullptr};
+        module.task_worker_names = &fn;
+        rename_stmts(decls, fn, &module);
     }
 
     // rewrite_qualified resolves `alias.name` references in the importing
