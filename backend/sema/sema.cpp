@@ -2077,6 +2077,9 @@ void Checker::check_stmt(Stmt& s) {
         if (s.call_stmt && aevix_builtin_sum::is_kind(check_call(s.call_stmt.get()), "Result"))
             error("unused Result: match it or return it explicitly", s.line, s.col);
         break;
+    case Stmt::Kind::PropagateStmt:
+        if (s.propagate_stmt) infer(s.propagate_stmt.get());
+        break;
     case Stmt::Kind::StructDecl:
         break; // collected in pass 1
     case Stmt::Kind::EnumDecl:

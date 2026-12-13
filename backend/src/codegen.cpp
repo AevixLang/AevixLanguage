@@ -5093,6 +5093,7 @@ void CodeGenerator::generate_stmt(const std::shared_ptr<Stmt>& stmt) {
         case Stmt::Kind::Assign:   if (stmt->assign_stmt) generate_assign(*stmt->assign_stmt); break;
         case Stmt::Kind::FuncDecl: generate_func_decl(*stmt->func_decl); break;
         case Stmt::Kind::CallStmt: if (stmt->call_stmt) generate_expr(stmt->call_stmt); break;
+        case Stmt::Kind::PropagateStmt: if (stmt->propagate_stmt) generate_expr(stmt->propagate_stmt); break;
         case Stmt::Kind::Defer: if (stmt->deferred_call) generate_defer(*stmt->deferred_call); break;
         case Stmt::Kind::StructDecl: break; // already registered in pass 1
         case Stmt::Kind::EnumDecl:   break; // already registered in pass 1

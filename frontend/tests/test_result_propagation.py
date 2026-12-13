@@ -5,6 +5,22 @@ from test_tagged_enum import BUILD, command, parse_example, run_native_examples
 
 
 EXAMPLES = {
+    "discarded-success": ("""
+func touched(ok: bool): Result<int,int> {
+    print "once";
+    if (ok) { return Result<int,int>.Ok(1); }
+    return Result<int,int>.Err(7);
+}
+func cleanup() { print "cleanup"; }
+func run(ok: bool): Result<int,int> {
+    defer cleanup();
+    touched(ok)?;
+    print "continued";
+    return Result<int,int>.Ok(2);
+}
+print match(run(false)) { case Result.Ok(v) => v, case Result.Err(e) => e };
+print match(run(true)) { case Result.Ok(v) => v, case Result.Err(e) => e };
+""", "once\ncleanup\n7\nonce\ncontinued\ncleanup\n2\n"),
     "cleanup": ("""
 enum ReadError { Missing }
 func cleanup(mark:int) { print mark; }

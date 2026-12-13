@@ -370,6 +370,10 @@ static std::shared_ptr<Stmt> parse_stmt(const json& j) {
         stmt->deferred_call = std::dynamic_pointer_cast<Call>(parse_expr(j.at("call")));
         if (!stmt->deferred_call) throw std::runtime_error("Defer node requires a Call");
     }
+    else if (type == "Propagate") {
+        stmt->kind = Stmt::Kind::PropagateStmt;
+        stmt->propagate_stmt = parse_expr(j);
+    }
     else if (type == "Call") {
         stmt->kind = Stmt::Kind::CallStmt;
         stmt->call_stmt = std::dynamic_pointer_cast<Call>(parse_expr(j));
