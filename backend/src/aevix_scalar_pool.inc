@@ -1,9 +1,14 @@
 /* A bounded executor with exactly one synchronous owner. No worker gets an
  * arena, owner pointer, or OS resource. The compiler must check every callback. */
 #if !defined(_WIN32)
+#include <errno.h>
 #include <pthread.h>
+#include <time.h>
 enum { AEVIX_EMPTY, AEVIX_QUEUED, AEVIX_RUNNING, AEVIX_DONE, AEVIX_CANCELED };
 enum { AEVIX_POOL_MAX_WORKERS=8, AEVIX_POOL_MAX_SLOTS=64 };
+enum { AEVIX_POOL_MAX_WAIT_MS=60000, AEVIX_POOL_TAKEN=0, AEVIX_POOL_CANCELED=1,
+       AEVIX_POOL_TIMEOUT=2, AEVIX_POOL_BAD_WAIT=-1, AEVIX_POOL_STALE=-2,
+       AEVIX_POOL_CLOCK_ERROR=-4 };
 struct aevix_async_slot {
     int32_t id, state;
     int64_t (*fn)(int64_t);
@@ -25,6 +30,63 @@ static struct aevix_async_slot* aevix_pool_find(int32_t id) {
             return &aevix_async.slots[i];
     return NULL;
 }
+static int aevix_pool_pending(const struct aevix_async_slot* s) {
+    return s->state==AEVIX_QUEUED || s->state==AEVIX_RUNNING;
+}
+
+/* The owner takes a terminal slot under the same lock that publishes it. */
+static int32_t aevix_pool_collect(struct aevix_async_slot* s, int64_t* out) {
+    int32_t status=s->state==AEVIX_DONE ? AEVIX_POOL_TAKEN : AEVIX_POOL_CANCELED;
+    if (status==AEVIX_POOL_TAKEN) *out=s->result;
+    *s=(struct aevix_async_slot){0};
+    return status;
+}
+
+static int aevix_pool_init_update(void) {
+#if defined(__linux__)
+    pthread_condattr_t attr;
+    int rc=pthread_condattr_init(&attr);
+    if (rc) return rc;
+    rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);
+    if (!rc) rc=pthread_cond_init(&aevix_async.update,&attr);
+    aevix_pair_must(pthread_condattr_destroy(&attr));
+    return rc;
+#else
+    return pthread_cond_init(&aevix_async.update,NULL);
+#endif
+}
+
+#if defined(__linux__) || defined(__APPLE__)
+static int aevix_pool_deadline(int32_t wait_ms, struct timespec* deadline) {
+    if (clock_gettime(CLOCK_MONOTONIC,deadline)) return -1;
+    long ns=deadline->tv_nsec+(long)(wait_ms%1000)*1000000L;
+    time_t delta=(time_t)(wait_ms/1000)+(ns>=1000000000L);
+    if (__builtin_add_overflow(deadline->tv_sec,delta,&deadline->tv_sec)) return -1;
+    deadline->tv_nsec=ns%1000000000L;
+    return 0;
+}
+
+static int aevix_pool_timed_wait(const struct timespec* deadline) {
+#if defined(__APPLE__)
+    /* Darwin exposes a relative condition wait. Recompute from the original
+     * monotonic deadline after every wake; unrelated completions do not reset it. */
+    struct timespec now, remaining;
+    if (clock_gettime(CLOCK_MONOTONIC,&now)) return EINVAL;
+    if (now.tv_sec>deadline->tv_sec ||
+        (now.tv_sec==deadline->tv_sec && now.tv_nsec>=deadline->tv_nsec)) return ETIMEDOUT;
+    remaining.tv_sec=deadline->tv_sec-now.tv_sec;
+    remaining.tv_nsec=deadline->tv_nsec-now.tv_nsec;
+    if (remaining.tv_nsec<0) {
+        --remaining.tv_sec;
+        remaining.tv_nsec+=1000000000L;
+    }
+    return pthread_cond_timedwait_relative_np(&aevix_async.update,&aevix_async.lock,&remaining);
+#else
+    return pthread_cond_timedwait(&aevix_async.update,&aevix_async.lock,deadline);
+#endif
+}
+#endif
+
 static void* aevix_pool_worker(void* unused) {
     (void)unused;
     aevix_pair_must(pthread_mutex_lock(&aevix_async.lock));
@@ -81,7 +143,7 @@ int32_t __aevix_task_pool_open(int32_t workers, int32_t capacity) {
         aevix_async.registered=1;
     }
     if (pthread_mutex_init(&aevix_async.lock,NULL)) return -4;
-    if (pthread_cond_init(&aevix_async.update,NULL)) {
+    if (aevix_pool_init_update()) {
         aevix_pair_must(pthread_mutex_destroy(&aevix_async.lock));
         return -4;
     }
@@ -143,16 +205,48 @@ int32_t __aevix_task_take_i64(int32_t pool, int32_t job, int64_t* out) {
     struct aevix_async_slot* s=aevix_pool_find(job);
     int32_t result=-2;
     if (s) {
-        while(s->state==AEVIX_RUNNING || s->state==AEVIX_QUEUED)
+        while(aevix_pool_pending(s))
             aevix_pair_must(pthread_cond_wait(&aevix_async.update,&aevix_async.lock));
-        result=s->state==AEVIX_DONE ? 0 : 1;
-        if (!result) *out=s->result;
-        *s=(struct aevix_async_slot){0};
+        result=aevix_pool_collect(s,out);
     }
     aevix_pair_must(pthread_mutex_unlock(&aevix_async.lock));
     return result;
 #endif
 }
+int32_t __aevix_task_wait_i64_for(int32_t pool, int32_t job, int32_t wait_ms, int64_t* out) {
+#if !defined(__linux__) && !defined(__APPLE__)
+    (void)pool; (void)job; (void)wait_ms; (void)out; return -3;
+#else
+    if (wait_ms<0 || wait_ms>AEVIX_POOL_MAX_WAIT_MS) return AEVIX_POOL_BAD_WAIT;
+    if (pool<=0 || pool!=aevix_async.id || !out) return AEVIX_POOL_STALE;
+    aevix_pair_must(pthread_mutex_lock(&aevix_async.lock));
+    struct aevix_async_slot* s=aevix_pool_find(job);
+    int32_t result=AEVIX_POOL_STALE;
+    if (s) {
+        if (!aevix_pool_pending(s)) {
+            result=aevix_pool_collect(s,out);
+        } else if (!wait_ms) {
+            result=AEVIX_POOL_TIMEOUT;
+        } else {
+            struct timespec deadline;
+            if (aevix_pool_deadline(wait_ms,&deadline)) {
+                result=AEVIX_POOL_CLOCK_ERROR;
+            } else {
+                int rc;
+                do {
+                    rc=aevix_pool_timed_wait(&deadline);
+                } while (!rc && aevix_pool_pending(s));
+                /* A terminal job observed with the lock wins over a racing timeout. */
+                if (!aevix_pool_pending(s)) result=aevix_pool_collect(s,out);
+                else result=rc==ETIMEDOUT ? AEVIX_POOL_TIMEOUT : AEVIX_POOL_CLOCK_ERROR;
+            }
+        }
+    }
+    aevix_pair_must(pthread_mutex_unlock(&aevix_async.lock));
+    return result;
+#endif
+}
+
 int32_t __aevix_task_pool_close(int32_t pool) {
 #if defined(_WIN32)
     (void)pool; return 0;

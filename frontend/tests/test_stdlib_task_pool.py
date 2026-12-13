@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -48,11 +49,44 @@ def test_pool_compiled_workers(tmp_path, sos):
         assert (p.returncode, p.stdout, p.stderr) == (
             0, b"true true true 0\n0 29\n-2 29\ntrue\n23\ntrue true false\n", b"")
 
+@pytest.mark.skipif(sys.platform not in {"darwin", "linux"}, reason="monotonic timed wait")
+@pytest.mark.parametrize("sos", [False, True])
+def test_pool_timed_wait_compiled_worker(tmp_path, sos):
+    source = """
+import "std:task" as task;
+
+func score(seed: i64): i64 { return seed + to_i64(2); }
+
+let p = task.open(1, 1);
+let id = task_submit_i64(p, score, to_i64(40));
+let value: i64 = to_i64(-1);
+let bad = task.wait_i64_for(p, id, -1, ref value);
+print bad == task.WaitStatus.InvalidTimeout, value;
+let done = task.wait_i64_for(p, id, 60000, ref value);
+print done == task.WaitStatus.Ready, value;
+let stale = task.wait_i64_for(p, id, 0, ref value);
+print stale == task.WaitStatus.InvalidHandle, value;
+print task.close(p);
+"""
+    (tmp_path / "main.aev").write_text(source)
+    (tmp_path / "aevix.toml").write_text('[build]\nentry = "main.aev"\n')
+    exe = tmp_path / "run"
+    p = subprocess.run([CLI, "build", "-o", exe, *(["--sos"] if sos else [])],
+                       cwd=tmp_path, capture_output=True, timeout=60)
+    assert p.returncode == 0, p.stderr.decode(errors="replace")
+    p = subprocess.run([exe], capture_output=True, timeout=10)
+    assert (p.returncode, p.stdout, p.stderr) == (
+        0, b"true -1\ntrue 42\ntrue 42\ntrue\n", b"")
+
+
 @pytest.mark.parametrize("statement, diagnostic", [
     ("task_submit_i64(1, evil, to_i64(1));", "eligible local scalar"),
     ("task_submit_i64(ref slot, safe, to_i64(2));", "explicit ref positions"),
     ("task_take_i64(1, 1, ref slot);", "scalar task signature"),
     ("task_take_i64(1, 1, value);", "explicit ref positions"),
+    ("task_wait_i64_for(1, 1, to_i64(0), ref value);", "scalar task signature"),
+    ("task_wait_i64_for(1, 1, 0, ref slot);", "scalar task signature"),
+    ("task_wait_i64_for(1, 1, 0, value);", "explicit ref positions"),
     ("task_pool_open(to_i64(2), 4);", "scalar task signature"),
 ])
 def test_pool_rejects_bad_boundaries(tmp_path, statement, diagnostic):

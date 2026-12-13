@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -50,16 +53,35 @@ int main(void) {
         while(arrived<2)assert(!pthread_cond_wait(&update,&gate));
         int32_t c=__aevix_task_submit_i64(p,canceled_callback,1), d=__aevix_task_submit_i64(p,extra,11);
         assert(c && d && !__aevix_task_submit_i64(p,extra,13));
-        assert(__aevix_task_cancel(p,a)==0 && __aevix_task_cancel(p,c)==1);
         int64_t result=-1;
+#if defined(__APPLE__) || defined(__linux__)
+        // The separate gate holds the workers, so no wall-time assumption is needed.
+        assert(__aevix_task_wait_i64_for(p,b,0,&result)==2 && result==-1);
+        assert(__aevix_task_wait_i64_for(p,c,1,&result)==2 && result==-1);
+        assert(__aevix_task_wait_i64_for(p,b,-1,&result)==-1 && result==-1);
+        assert(__aevix_task_wait_i64_for(p,c,60001,&result)==-1 && result==-1);
+        assert(__aevix_task_wait_i64_for(p,b,1,NULL)==-2);
+        assert(!__aevix_task_submit_i64(p,extra,13));
+#endif
+        assert(__aevix_task_cancel(p,a)==0 && __aevix_task_cancel(p,c)==1);
+#if defined(__APPLE__) || defined(__linux__)
+        assert(__aevix_task_wait_i64_for(p,c,0,&result)==1 && result==-1);
+        assert(__aevix_task_wait_i64_for(p,c,0,&result)==-2 && result==-1);
+#else
         assert(__aevix_task_take_i64(p,c,&result)==1 && result==-1);
+#endif
         assert(__aevix_task_take_i64(p,c,&result)==-2);
         int32_t e=__aevix_task_submit_i64(p,extra,13);
         assert(e && e!=c);
         unblock=1;
         assert(!pthread_cond_broadcast(&update));
         assert(!pthread_mutex_unlock(&gate));
+#if defined(__APPLE__) || defined(__linux__)
+        assert(__aevix_task_wait_i64_for(p,b,60000,&result)==0 && result==58);
+        assert(__aevix_task_wait_i64_for(p,b,0,&result)==-2 && result==58);
+#else
         assert(__aevix_task_take_i64(p,b,&result)==0 && result==58);
+#endif
         assert(__aevix_task_take_i64(p,a,&result)==0 && result==25);
         assert(__aevix_task_take_i64(p,d,&result)==0 && result==81);
         assert(__aevix_task_take_i64(p,e,&result)==0 && result==83);
