@@ -12,7 +12,7 @@ _aevix_complete() {
     action=${COMP_WORDS[start+1]}
     section=${COMP_WORDS[start+2]}
     if (( COMP_CWORD == start )); then
-        options='new build run test check fmt workspace doctor clean bench pkg cache toolchain update completions --version'
+        options='new build run test check fmt workspace json-codec doctor clean bench pkg cache toolchain update completions --version'
     elif [[ $previous == --format && $cmd == check ]]; then
         options='json'
     elif [[ $previous == --format && $cmd == test ]]; then
@@ -32,6 +32,7 @@ _aevix_complete() {
             check) options='--project --format' ;;
             run) options='-v --sos --' ;;
             fmt) options='--check --stdin --help' ;;
+            json-codec) options='--root -o --help' ;;
             test) options='--filter --timeout --format --isolate --help' ;;
             workspace) options='list check build test sync' ;;
         esac
@@ -50,6 +51,7 @@ _aevix_complete() {
             check/*) options='--project --format' ;;
             run/*) options='-v --sos --' ;;
             fmt/*) options='--check --stdin --help' ;;
+            json-codec/*) options='--root -o --help' ;;
             test/*) options='--filter --timeout --format --isolate --help' ;;
             workspace/sync/*) options='--member --locked --offline' ;;
             workspace/*) options='--member' ;;
