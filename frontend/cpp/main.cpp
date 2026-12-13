@@ -4,6 +4,7 @@
 #include "formatter.hpp"
 #include "importer.hpp"
 #include "json_out.hpp"
+#include "json_model_schema.hpp"
 #include <filesystem>
 #include <iostream>
 #include <fstream>
@@ -28,6 +29,23 @@ static std::string find_stdlib(const std::string& argv0) {
 }
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "--json-model-schema") {
+        if (argc != 3) {
+            std::cerr << "Usage: aevix-frontend --json-model-schema MODEL.aev\n";
+            return 2;
+        }
+        try {
+            const auto schema = aevix::json_model_schema_from_file(argv[2]);
+            std::cout << schema;
+            return std::cout ? 0 : 1;
+        } catch (const aevix::SourceError& e) {
+            std::cerr << argv[2] << ':' << e.line << ':' << e.col << ": " << e.what() << '\n';
+        } catch (const std::exception& e) {
+            std::cerr << argv[2] << ": " << e.what() << '\n';
+        }
+        return 1;
+    }
+
     if (argc == 2 && std::string_view(argv[1]) == "--format-stdin") {
         try {
             const std::string source{std::istreambuf_iterator<char>(std::cin), {}};

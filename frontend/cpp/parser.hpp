@@ -35,6 +35,32 @@ public:
         return prog;
     }
 
+    // Reject non-model syntax before the normal statement parser can visit
+    // arbitrary call or expression trees in a declaration-only input.
+    Program parse_public_record_model(std::size_t maximum) {
+        Program model;
+        while (!check(TokType::EOF_TOKEN)) {
+            const auto start = peek();
+            const auto message = "JSON model accepts only public, non-generic struct declarations";
+            if (!check(TokType::IDENT) || start.value != "pub")
+                throw SourceError(message, start.line, start.col);
+            advance();
+            const auto keyword = peek();
+            if (!check(TokType::KW_STRUCT))
+                throw SourceError(message, keyword.line, keyword.col);
+            if (model.body.size() == maximum)
+                throw SourceError("JSON model has too many record declarations", keyword.line, keyword.col);
+            auto stmt = parse_struct_decl();
+            if (!std::get<StructDecl>(stmt->node).type_parameters.empty())
+                throw SourceError(message, keyword.line, keyword.col);
+            stmt->public_declaration = true;
+            stmt->line = keyword.line;
+            stmt->col = keyword.col;
+            model.body.push_back(std::move(stmt));
+        }
+        return model;
+    }
+
     // parse_expression compiles a standalone expression string into an AST node.
     // f-string interpolation reuses this to expand each embedded `{...}` segment.
     static ExprPtr parse_expression(const std::string& code, bool allow_nested = true) {
