@@ -119,7 +119,9 @@ def build(output, mirror):
     with artifact.open("rb") as stream:
         if stream.read(8) != b"!<arch>\n":
             raise ValueError("unexpected SQLite provider archive format")
-    proof = dict(lock, target=f"{target[0]}-{target[1]}")
+    with artifact.open("rb") as stream:
+        static_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+    proof = dict(lock, target=f"{target[0]}-{target[1]}", static_sha256=static_sha256)
     (output / "provider.json").write_text(json.dumps(proof, indent=2, sort_keys=True) + "\n")
     print(output / "prefix")
 
