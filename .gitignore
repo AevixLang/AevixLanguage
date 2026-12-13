@@ -48,6 +48,8 @@ ast.json
 !/examples/aevix-catalog/
 !/examples/aevix-dungeon/
 !/examples/jobcheck/
+!/examples/http-reactor/
+
 !/examples/quick_start.aev
 !/examples/range_match.aev
 

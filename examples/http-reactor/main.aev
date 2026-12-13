@@ -1,0 +1,237 @@
+import "std:http" as http;
+import "std:net" as net;
+import "std:time" as clock;
+
+struct Peer {
+    token: int,
+    input: u8[],
+    output: u8[],
+    used: int,
+    sent: int,
+    length: int,
+    remaining: int,
+    close_after_write: bool,
+    eof: bool,
+    deadline: i64
+}
+
+func deadline(ms: int): i64 {
+    return clock.monotonic_ns() + to_i64(ms) * to_i64(1000000);
+}
+
+func disconnect(peer: ref Peer) {
+    if (peer.token > 0) { net.close_connection_on_exit(net.Connection { peer.token }); }
+    peer.token = 0;
+}
+
+func queue(peer: ref Peer, http11: bool, head: bool, status: string, body: string, keep: bool) {
+    let version = "HTTP/1.0 ";
+    if (http11) { version = "HTTP/1.1 "; }
+    let connection = "close";
+    if (keep) { connection = "keep-alive"; }
+    let body_bytes = len(body);
+    let wire = version + status + "\r\nContent-Type: application/octet-stream\r\nContent-Length: "
+        + f"{body_bytes}" + "\r\nConnection: " + connection + "\r\n\r\n";
+    if (!head) { wire = wire + body; }
+    let n = len(wire);
+    if (n > len(peer.output)) { disconnect(ref peer); return; }
+    let i = 0;
+    while (i < n) { peer.output[i] = to_u8(byte_at(wire, i)); i += 1; }
+    peer.sent = 0;
+    peer.length = n;
+    peer.close_after_write = !keep;
+    peer.deadline = deadline(1500);
+}
+
+// Returns true only for the loopback example's explicit shutdown route.
+func dispatch(peer: ref Peer): bool {
+    if (peer.used == 0) {
+        if (peer.eof) { disconnect(ref peer); }
+        return false;
+    }
+    let bytes = string_from_bytes(peer.input, peer.used);
+    match (http.parse_request_frame(bytes, 0, 4096, peer.eof)) {
+        case Result.Err(issue): {
+            if (issue.code == http.FrameCode.NeedMore && peer.used < len(peer.input)) { return false; }
+            if (issue.code == http.FrameCode.End) { disconnect(ref peer); return false; }
+            if (issue.head_code == http.HeadCode.BodyLimit) {
+                queue(ref peer, true, false, "413 Payload Too Large", "body limit\n", false);
+            } else {
+                queue(ref peer, true, false, "400 Bad Request", "bad request\n", false);
+            }
+            return false;
+        }
+        case Result.Ok(req): {
+            peer.remaining -= 1;
+            let keep = req.keep_alive && peer.remaining > 0 && (!peer.eof || req.next_offset < peer.used);
+            let stop = req.method == "POST" && req.target == "/stop";
+            let head = req.method == "HEAD";
+            if (stop) {
+                queue(ref peer, req.http11, false, "200 OK", "stopping\n", false);
+            } else if (req.method == "POST" && req.target == "/echo") {
+                queue(ref peer, req.http11, false, "200 OK", substr(bytes, req.body_start, req.body_bytes), keep);
+            } else if ((req.method == "GET" || head) && req.target == "/health") {
+                queue(ref peer, req.http11, head, "200 OK", "ok\n", keep);
+            } else {
+                queue(ref peer, req.http11, head, "404 Not Found", "not found\n", keep);
+            }
+            let tail = peer.used - req.next_offset;
+            let i = 0;
+            while (i < tail) { peer.input[i] = peer.input[req.next_offset + i]; i += 1; }
+            peer.used = tail;
+            return stop;
+        }
+    }
+}
+
+func read_step(peer: ref Peer, hangup: bool): bool {
+    let want = len(peer.input) - peer.used;
+    if (want > 4096) { want = 4096; }
+    if (want == 0) { return dispatch(ref peer); }
+    match (net.receive(net.Connection { peer.token }, want, 0)) {
+        case net.ReceiveOutcome.Data(data): {
+            if (peer.used == 0) { peer.deadline = deadline(4500); }
+            let i = 0;
+            while (i < len(data)) {
+                peer.input[peer.used + i] = to_u8(byte_at(data, i));
+                i += 1;
+            }
+            peer.used += len(data);
+        }
+        case net.ReceiveOutcome.End: { peer.eof = true; }
+        case net.ReceiveOutcome.Failed(code): {
+            if (code != net.NetError.TimedOut || hangup) { disconnect(ref peer); }
+            return false;
+        }
+    }
+    return dispatch(ref peer);
+}
+
+func write_step(peer: ref Peer, scratch: u8[], hangup: bool, draining: bool): bool {
+    let n = peer.length - peer.sent;
+    if (n > len(scratch)) { n = len(scratch); }
+    let i = 0;
+    while (i < n) { scratch[i] = peer.output[peer.sent + i]; i += 1; }
+    match (net.send_chunk(net.Connection { peer.token }, string_from_bytes(scratch, n), 0)) {
+        case Result.Ok(written): { peer.sent += written; }
+        case Result.Err(code): {
+            if (code != net.NetError.TimedOut || hangup) { disconnect(ref peer); }
+            return false;
+        }
+    }
+    if (peer.sent != peer.length) { return false; }
+    if (draining || peer.close_after_write) { disconnect(ref peer); return false; }
+    peer.length = 0;
+    peer.sent = 0;
+    peer.deadline = deadline(4500);
+    return dispatch(ref peer);
+}
+
+func server(listener: net.Listener) {
+    let peers = new Peer[8];
+    let scratch = new u8[4096];
+    let i = 0;
+    while (i < len(peers)) {
+        peers[i] = Peer { 0, new u8[20480], new u8[4608], 0, 0, 0, 0, false, false, to_i64(0) };
+        i += 1;
+    }
+    let draining = false;
+    let alive = true;
+    while (alive) {
+        let n = 0;
+        let spare = -1;
+        let now = clock.monotonic_ns();
+        let wait_ms = 600000;
+        i = 0;
+        while (i < len(peers)) {
+            if (peers[i].token > 0 && (now < to_i64(0) || peers[i].deadline <= now ||
+                (draining && peers[i].length == 0))) { disconnect(ref peers[i]); }
+            if (peers[i].token == 0) { spare = i; }
+            else {
+                n += 1;
+                let ns = peers[i].deadline - now;
+                let ms = to_int(ns / to_i64(1000000));
+                if (ns % to_i64(1000000) != to_i64(0)) { ms += 1; }
+                if (ms < wait_ms) { wait_ms = ms; }
+            }
+            i += 1;
+        }
+        let accept_new = !draining && spare >= 0;
+        if (accept_new) { n += 1; }
+        if (n == 0 || now < to_i64(0)) { alive = false; }
+        else {
+            epoch {
+                let watches = new net.Watch[n];
+                let ready = new net.Ready[n];
+                let slots = new int[n];
+                let idx = 0;
+                if (accept_new) {
+                    slots[0] = -1;
+                    watches[0] = net.watch_listener(listener);
+                    idx += 1;
+                }
+                i = 0;
+                while (i < len(peers)) {
+                    if (peers[i].token > 0) {
+                        slots[idx] = i;
+                        watches[idx] = net.watch_connection(net.Connection { peers[i].token },
+                            peers[i].length == 0, peers[i].length > 0);
+                        idx += 1;
+                    }
+                    i += 1;
+                }
+                match (net.wait_ready(watches, ready, wait_ms)) {
+                    case Result.Err(problem): { alive = false; }
+                    case Result.Ok(count): {
+                        idx = 0;
+                        while (idx < n && count > 0) {
+                            let slot = slots[idx];
+                            let event = ready[idx];
+                            if (slot < 0) {
+                                if (event.failed || event.hangup) { alive = false; }
+                                else if (event.readable) {
+                                    match (net.accept(listener, 0)) {
+                                        case Result.Ok(conn): {
+                                            peers[spare].token = conn.token;
+                                            peers[spare].used = 0;
+                                            peers[spare].length = 0;
+                                            peers[spare].sent = 0;
+                                            peers[spare].remaining = 8;
+                                            peers[spare].eof = false;
+                                            peers[spare].deadline = deadline(4500);
+                                        }
+                                        case Result.Err(problem): {}
+                                    }
+                                }
+                            } else if (event.failed || peers[slot].deadline <= clock.monotonic_ns()) {
+                                disconnect(ref peers[slot]);
+                            } else {
+                                let stop = false;
+                                if (peers[slot].length > 0 && (event.writable || event.hangup)) {
+                                    stop = write_step(ref peers[slot], scratch, event.hangup, draining);
+                                } else if (peers[slot].length == 0 && !draining && (event.readable || event.hangup)) {
+                                    stop = read_step(ref peers[slot], event.hangup);
+                                }
+                                if (stop) { draining = true; net.close_listener_on_exit(listener); }
+                            }
+                            idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    i = 0;
+    while (i < len(peers)) { disconnect(ref peers[i]); i += 1; }
+    if (!draining) { net.close_listener_on_exit(listener); }
+}
+
+match (net.listen_loopback(net.Family.IPv4, 0, 8)) {
+    case Result.Err(problem): { print "listen failed"; }
+    case Result.Ok(listener): {
+        match (net.local_port(listener)) {
+            case Result.Err(problem): { net.close_listener_on_exit(listener); print "port failed"; }
+            case Result.Ok(port): { assert(stdout_put(f"{port}\n")); server(listener); }
+        }
+    }
+}
