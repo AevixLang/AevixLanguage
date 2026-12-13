@@ -1,0 +1,60 @@
+import "std:zip" as z;
+import "std:io" as io;
+
+func inspect(path: string) {
+    let a = io.read_file(path);
+    match (z.open_directory(a)) {
+        case Result.Ok(directory): {
+            assert(directory.entries == 3);
+            let at = directory.start;
+            let number = 0;
+            while (number < directory.entries) {
+                match (z.read_entry(a, directory, at, 1200)) {
+                    case Result.Ok(entry): {
+                        if (number == 0) { assert(entry.directory && entry.name == "folder"); }
+                        if (number == 1) {
+                            assert(!entry.directory && entry.name == "folder/raw.bin" && entry.method == 0);
+                            assert(entry.expanded == 4 && entry.compressed == 4);
+                            assert(byte_at(a, entry.data_start + 1) == 0);
+                            assert(byte_at(a, entry.data_start + 2) == 255);
+                        }
+                        if (number == 2) {
+                            assert(entry.method == 8 && entry.expanded == 1200 && entry.compressed < 1200);
+                        }
+                        at = entry.next;
+                    }
+                    case Result.Err(problem): { print problem.code, problem.position; exit(10); }
+                }
+                number += 1;
+            }
+            assert(at == directory.end);
+        }
+        case Result.Err(problem): { print problem.code, problem.position; exit(11); }
+    }
+}
+
+func entry_error(path: string, issue: z.ZipCode) {
+    let bytes = io.read_file(path);
+    match (z.open_directory(bytes)) {
+        case Result.Ok(directory): {
+            match (z.read_entry(bytes, directory, directory.start, 1200)) {
+                case Result.Ok(entry): { exit(12); }
+                case Result.Err(problem): { assert(problem.code == issue); }
+            }
+        }
+        case Result.Err(problem): { exit(13); }
+    }
+}
+inspect("fixtures/valid.zip");
+entry_error("fixtures/path.zip", z.ZipCode.Path);
+entry_error("fixtures/link.zip", z.ZipCode.Unsupported);
+entry_error("fixtures/mismatch.zip", z.ZipCode.Mismatch);
+match (z.open_directory(io.read_file("fixtures/short.zip"))) {
+    case Result.Ok(directory): { exit(14); }
+    case Result.Err(problem): { assert(problem.code == z.ZipCode.Signature); }
+}
+match (z.open_directory(io.read_file("fixtures/empty.zip"))) {
+    case Result.Ok(directory): { assert(directory.entries == 0 && directory.start == directory.end); }
+    case Result.Err(problem): { exit(15); }
+}
+print "zip ok";

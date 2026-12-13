@@ -1,0 +1,100 @@
+import "std:xml" as xml;
+
+func expect_event(cursor: ref xml.Reader, kind: xml.EventKind, name: string, value: string) {
+    match (xml.read_event(ref cursor)) {
+        case Result.Ok(event): {
+            assert(event.kind == kind && event.name == name && event.text == value);
+            assert(event.position >= 0);
+        }
+        case Result.Err(issue): { print issue.code, issue.position; exit(1); }
+    }
+}
+
+func rejects(input: string, code: xml.XmlCode, where: int) {
+    let cursor = xml.reader(input);
+    let i = 0;
+    while (i < 300) {
+        match (xml.read_event(ref cursor)) {
+            case Result.Err(issue): {
+                if (issue.code != code) { print issue.code, issue.position; exit(2); }
+                assert(issue.position >= 0);
+                if (where >= 0) { assert(issue.position == where); }
+                match (xml.read_event(ref cursor)) {
+                    case Result.Err(again): { assert(again.code == issue.code && again.position == issue.position); }
+                    case Result.Ok(event): { exit(3); }
+                }
+                return;
+            }
+            case Result.Ok(event): { assert(event.kind != xml.EventKind.DocumentEnd); }
+        }
+        i += 1;
+    }
+    exit(4);
+}
+
+let r = xml.reader("<?xml version='1.0' encoding=\"utF-8\" standalone='no'?>\r\n<!-- intro --><?target hello?>"
+    + "<каталог id='a\r\n\t&#9;&amp;&quot;&apos;&lt;&gt;'>"
+    + "<child/><名><![CDATA[one<two&\rthree]]>&#x1F642;&#955;\r\n</名></каталог>\n<?done?>");
+expect_event(ref r, xml.EventKind.Comment, "", " intro ");
+expect_event(ref r, xml.EventKind.Instruction, "target", "hello");
+expect_event(ref r, xml.EventKind.Start, "каталог", "");
+expect_event(ref r, xml.EventKind.Attribute, "id", "a  \t&\"'<>");
+expect_event(ref r, xml.EventKind.Start, "child", "");
+expect_event(ref r, xml.EventKind.End, "child", "");
+expect_event(ref r, xml.EventKind.Start, "名", "");
+expect_event(ref r, xml.EventKind.Text, "", "one<two&\nthree");
+expect_event(ref r, xml.EventKind.Text, "", "🙂λ\n");
+expect_event(ref r, xml.EventKind.End, "名", "");
+expect_event(ref r, xml.EventKind.End, "каталог", "");
+expect_event(ref r, xml.EventKind.Instruction, "done", "");
+expect_event(ref r, xml.EventKind.DocumentEnd, "", "");
+expect_event(ref r, xml.EventKind.DocumentEnd, "", "");
+
+let bom_bytes = new u8[3];
+bom_bytes[0] = to_u8(239); bom_bytes[1] = to_u8(187); bom_bytes[2] = to_u8(191);
+let bom = xml.reader(string_from_bytes(bom_bytes, 3) + "<x/>");
+expect_event(ref bom, xml.EventKind.Start, "x", "");
+expect_event(ref bom, xml.EventKind.End, "x", "");
+expect_event(ref bom, xml.EventKind.DocumentEnd, "", "");
+
+rejects("<a/><b/>", xml.XmlCode.MultipleRoots, 4);
+rejects("<a></b>", xml.XmlCode.MismatchedTag, 5);
+rejects("<a x='1' x='2'/>", xml.XmlCode.DuplicateAttribute, 9);
+rejects("<a x='1'y='2'/>", xml.XmlCode.Syntax, 8);
+rejects("<a x='<'/>", xml.XmlCode.Syntax, 6);
+rejects("<a>&unknown;</a>", xml.XmlCode.InvalidReference, 3);
+rejects("<a>&amp</a>", xml.XmlCode.InvalidReference, 3);
+rejects("<a>&#0;</a>", xml.XmlCode.InvalidReference, 3);
+rejects("<a>&#xd800;</a>", xml.XmlCode.InvalidReference, 3);
+rejects("<a>&#x110000;</a>", xml.XmlCode.InvalidReference, 3);
+rejects("<a>]]></a>", xml.XmlCode.Syntax, 3);
+rejects("x<a/>", xml.XmlCode.OutsideRoot, 0);
+rejects("<!--bad--comment--><a/>", xml.XmlCode.Syntax, 0);
+rejects("<?xml version='1.1'?><a/>", xml.XmlCode.UnsupportedDeclaration, 0);
+rejects("<?xml version='1.0' encoding='utf-16'?><a/>", xml.XmlCode.UnsupportedDeclaration, 0);
+rejects("<!--prefix--><?xml version='1.0'?><a/>", xml.XmlCode.UnsupportedDeclaration, 13);
+rejects("<!DOCTYPE a><a/>", xml.XmlCode.UnsupportedDeclaration, 0);
+rejects("<?only?>", xml.XmlCode.MissingRoot, 8);
+rejects("<a>", xml.XmlCode.Syntax, 3);
+rejects("<1a/>", xml.XmlCode.InvalidName, 1);
+
+let malformed = new u8[2];
+malformed[0] = to_u8(192);
+malformed[1] = to_u8(128);
+rejects("<x>" + string_from_bytes(malformed, 2) + "</x>", xml.XmlCode.InvalidUtf8, 3);
+malformed[0] = to_u8(0);
+rejects("<x>" + string_from_bytes(malformed, 1) + "</x>", xml.XmlCode.InvalidCharacter, 3);
+
+let deep = "";
+let k = 0;
+while (k < 65) { deep = deep + "<a>"; k += 1; }
+rejects(deep, xml.XmlCode.DepthLimit, 192);
+let many = "<a";
+k = 0;
+while (k < 65) { many = many + " a" + to_str(k) + "='v'"; k += 1; }
+rejects(many + "/>", xml.XmlCode.AttributeLimit, -1);
+let long_name = "";
+k = 0;
+while (k < 257) { long_name = long_name + "a"; k += 1; }
+rejects("<" + long_name + "/>", xml.XmlCode.NameLimit, 1);
+print "xml reader ok";

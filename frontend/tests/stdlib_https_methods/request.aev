@@ -1,0 +1,72 @@
+import "std:https" as https;
+
+func error_id(code: https.HttpsCode): int {
+    return match(code) {
+        case https.HttpsCode.InvalidArgument => 1,
+        case https.HttpsCode.Unavailable => 2,
+        case https.HttpsCode.TimedOut => 3,
+        case https.HttpsCode.Certificate => 4,
+        case https.HttpsCode.Limit => 5,
+        default => 6
+    };
+}
+
+func report(result: Result<https.Response, https.HttpsCode>) {
+    match (result) {
+        case Result.Ok(response): {
+            print 0, response.status, len(response.body);
+            if (len(response.body) > 0) { assert(stdout_put(response.body)); }
+        }
+        case Result.Err(problem): { print error_id(problem), 0, 0; }
+    }
+}
+
+func request_body(selector: string): string {
+    if (selector == "empty") { return ""; }
+    if (selector == "binary") {
+        let bytes = new u8[7];
+        bytes[0] = to_u8(65);
+        bytes[1] = to_u8(0);
+        bytes[2] = to_u8(255);
+        bytes[3] = to_u8(128);
+        bytes[4] = to_u8(13);
+        bytes[5] = to_u8(10);
+        bytes[6] = to_u8(90);
+        return string_from_bytes(bytes, len(bytes));
+    }
+    let n = https.request_body_limit();
+    if (selector == "over") { n += 1; }
+    let bytes = new u8[n];
+    let i = 0;
+    while (i < n) {
+        bytes[i] = to_u8(i % 251);
+        i += 1;
+    }
+    return string_from_bytes(bytes, n);
+}
+
+let mode = arg(0);
+let address = arg(1);
+let ca = arg(2);
+let ms = to_int(arg(3));
+let cap = to_int(arg(4));
+if (mode == "legacy") {
+    if (len(ca) == 0) { report(https.get(address, ms, cap)); }
+    else { report(https.get_with_ca_file(address, ca, ms, cap)); }
+} else {
+    let code = to_int(mode);
+    let bytes = request_body(arg(5));
+    if (code >= 0 && code <= 2) {
+        let method = match (code) {
+            case 1 => https.Method.Head,
+            case 2 => https.Method.Post,
+            default => https.Method.Get
+        };
+        if (len(ca) == 0) { report(https.request(method, address, bytes, ms, cap)); }
+        else { report(https.request_with_ca_file(method, address, ca, bytes, ms, cap)); }
+    } else {
+        let result = https_request_raw(code, address, ca, bytes, ms, cap);
+        assert(len(result) == 3);
+        print byte_at(result, 0), 0, 0;
+    }
+}

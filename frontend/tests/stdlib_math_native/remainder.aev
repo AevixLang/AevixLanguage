@@ -1,0 +1,18 @@
+let input: i64 = -6000000123;
+let divisor: i64 = 999999937;
+let expected: i64 = -501;
+if ((input % divisor) - 8 != -509) { exit(11); }
+if (input % divisor != expected) { exit(12); }
+if (input % divisor >= 0) { exit(13); }
+let uvalue: u64 = 18446744073709551615;
+let uwide: u64 = 18446744073709551614;
+let one: u64 = 1;
+let utwo: u64 = 2;
+if ((uvalue % uwide) + one != utwo) { exit(14); }
+let exact_max: i64 = 9223372036854775807;
+let exact_min: i64 = -9223372036854775808;
+if (to_i64(9223372036854775807) != exact_max) { exit(15); }
+if (to_i64(-9223372036854775808) != exact_min) { exit(16); }
+if (to_u64(18446744073709551615) != uvalue) { exit(17); }
+if (to_f64(4294967297) != 4294967297.0) { exit(18); }
+print "nested remainder ok";

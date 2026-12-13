@@ -1,0 +1,390 @@
+import "std:net" as net;
+import "std:time" as clock;
+import "std:url" as url;
+
+pub enum HeadCode { NeedMore, HeadLimit, RequestLine, Header, Host, Length, BodyLimit, Unsupported }
+pub struct HeadIssue { code: HeadCode, position: int }
+pub struct RequestHead {
+    method: string,
+    target: string,
+    http11: bool,
+    host: string,
+    body_bytes: int,
+    body_start: int
+}
+
+pub func head_limit(): int { return 16384; }
+pub func max_body_limit(): int { return 1048576; }
+
+func _issue(code: HeadCode, position: int): Result<RequestHead, HeadIssue> {
+    return Result<RequestHead, HeadIssue>.Err(HeadIssue { code, position });
+}
+
+func _token(b: int): bool {
+    if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return true; }
+    return b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42 ||
+        b == 43 || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126;
+}
+
+func _lower(b: int): int {
+    if (b >= 65 && b <= 90) { return b + 32; }
+    return b;
+}
+
+func _field_is(input: string, start: int, end: int, name: string): bool {
+    if (end - start != len(name)) { return false; }
+    let i = 0;
+    while (i < len(name)) {
+        if (_lower(byte_at(input, start + i)) != byte_at(name, i)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+func _line_end(input: string, start: int, available: int): int {
+    let i = start;
+    while (i < available) {
+        let b = byte_at(input, i);
+        if (b == 10) { return -2; }
+        if (b == 13) {
+            if (i + 1 == available) { return -1; }
+            if (byte_at(input, i + 1) != 10) { return -2; }
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+func _incomplete(end: int, available: int, start: int): Result<RequestHead, HeadIssue> {
+    if (end == -2) { return _issue(HeadCode.Header, start); }
+    if (available == head_limit()) { return _issue(HeadCode.HeadLimit, available); }
+    return _issue(HeadCode.NeedMore, available);
+}
+
+func _hex(b: int): bool {
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
+}
+
+// An origin-form URI target, escaped if necessary. No fragments or backslashes.
+func _valid_target(input: string, start: int, finish: int): bool {
+    if (start >= finish || finish - start > 4096 || byte_at(input, start) != 47) { return false; }
+    let i = start;
+    while (i < finish) {
+        let b = byte_at(input, i);
+        if (b <= 32 || b >= 127 || b == 35 || b == 92) { return false; }
+        if (b == 37) {
+            if (finish - i < 3 || !_hex(byte_at(input, i + 1)) || !_hex(byte_at(input, i + 2))) { return false; }
+            i += 2;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+func _valid_host(host: string): bool {
+    if (len(host) == 0 || len(host) > 256) { return false; }
+    let i = 0;
+    while (i < len(host)) {
+        let b = byte_at(host, i);
+        if (b <= 32 || b >= 127 || b == 35 || b == 47 || b == 63 || b == 64 || b == 92) { return false; }
+        i += 1;
+    }
+    match (url.parse_http("http://" + host)) {
+        case Result.Ok(parsed): { return true; }
+        case Result.Err(problem): { return false; }
+    }
+}
+
+pub func parse_request_head(input: string, body_limit: int): Result<RequestHead, HeadIssue> {
+    if (body_limit < 0 || body_limit > max_body_limit()) { return _issue(HeadCode.BodyLimit, 0); }
+    let available = len(input);
+    if (available > head_limit()) { available = head_limit(); }
+    let first = _line_end(input, 0, available);
+    if (first < 0) { return _incomplete(first, available, 0); }
+    let method_end = 0;
+    while (method_end < first && _token(byte_at(input, method_end))) { method_end += 1; }
+    if (method_end == 0 || method_end > 32 || method_end == first || byte_at(input, method_end) != 32) {
+        return _issue(HeadCode.RequestLine, method_end);
+    }
+    let target_start = method_end + 1;
+    let target_end = target_start;
+    while (target_end < first && byte_at(input, target_end) != 32) { target_end += 1; }
+    if (target_end == first || !_valid_target(input, target_start, target_end)) {
+        return _issue(HeadCode.RequestLine, target_start);
+    }
+    if (first - target_end != 9) { return _issue(HeadCode.RequestLine, target_end + 1); }
+    let version = substr(input, target_end + 1, 8);
+    let http11 = version == "HTTP/1.1";
+    if (!http11 && version != "HTTP/1.0") { return _issue(HeadCode.RequestLine, target_end + 1); }
+
+    let start = first + 2;
+    let host = "";
+    let has_length = false;
+    let length = 0;
+    let fields = 0;
+    while (true) {
+        let line = _line_end(input, start, available);
+        if (line < 0) { return _incomplete(line, available, start); }
+        if (line == start) {
+            if (http11 && len(host) == 0) { return _issue(HeadCode.Host, start); }
+            return Result<RequestHead, HeadIssue>.Ok(RequestHead {
+                substr(input, 0, method_end),
+                substr(input, target_start, target_end - target_start),
+                http11, host, length, line + 2
+            });
+        }
+        fields += 1;
+        if (fields > 64) { return _issue(HeadCode.HeadLimit, start); }
+        let name_end = start;
+        while (name_end < line && _token(byte_at(input, name_end))) { name_end += 1; }
+        if (name_end == start || name_end == line || byte_at(input, name_end) != 58) {
+            return _issue(HeadCode.Header, name_end);
+        }
+        let v = name_end + 1;
+        let begin = line;
+        let end = line;
+        while (v < line) {
+            let b = byte_at(input, v);
+            if (b != 9 && (b < 32 || b > 126)) { return _issue(HeadCode.Header, v); }
+            if (b != 9 && b != 32) {
+                if (begin == line) { begin = v; }
+                end = v + 1;
+            }
+            v += 1;
+        }
+        if (_field_is(input, start, name_end, "host")) {
+            if (len(host) != 0) { return _issue(HeadCode.Host, start); }
+            host = substr(input, begin, end - begin);
+            if (!_valid_host(host)) { return _issue(HeadCode.Host, begin); }
+        } else if (_field_is(input, start, name_end, "content-length")) {
+            if (has_length || begin == end) { return _issue(HeadCode.Length, begin); }
+            has_length = true;
+            v = begin;
+            while (v < end) {
+                let b = byte_at(input, v);
+                if (b < 48 || b > 57) { return _issue(HeadCode.Length, v); }
+                length = length * 10 + b - 48;
+                if (length > body_limit) { return _issue(HeadCode.BodyLimit, v); }
+                v += 1;
+            }
+        } else if (_field_is(input, start, name_end, "transfer-encoding") ||
+            _field_is(input, start, name_end, "expect") || _field_is(input, start, name_end, "upgrade")) {
+            return _issue(HeadCode.Unsupported, start);
+        }
+        start = line + 2;
+    }
+    return _issue(HeadCode.Header, start);
+}
+
+pub enum ExchangeCode { InvalidArgument, TimedOut, Io, Truncated, InvalidHead }
+pub struct ExchangeIssue { code: ExchangeCode, head_code: HeadCode, position: int }
+pub struct Request {
+    method: string,
+    target: string,
+    http11: bool,
+    host: string,
+    body: string
+}
+pub struct Session { token: int }
+pub func borrow_tcp(token: int): Session { return Session { token }; }
+
+func _start(timeout_ms: int): i64 {
+    if (timeout_ms < 1 || timeout_ms > 600000) { return to_i64(-1); }
+    let now = clock.monotonic_ns();
+    if (now < to_i64(0)) { return to_i64(-1); }
+    return now + to_i64(timeout_ms) * to_i64(1000000);
+}
+
+func _left(deadline: i64): int {
+    let now = clock.monotonic_ns();
+    if (now < to_i64(0)) { return -1; }
+    if (now >= deadline) { return 0; }
+    return to_int((deadline - now + to_i64(999999)) / to_i64(1000000));
+}
+
+func _net_issue(kind: net.NetError): ExchangeCode {
+    if (kind == net.NetError.TimedOut) { return ExchangeCode.TimedOut; }
+    if (kind == net.NetError.InvalidArgument) { return ExchangeCode.InvalidArgument; }
+    return ExchangeCode.Io;
+}
+
+func _transport_issue(code: ExchangeCode): ExchangeIssue {
+    return ExchangeIssue { code, HeadCode.NeedMore, -1 };
+}
+
+func _request_error(code: ExchangeCode): Result<Request, ExchangeIssue> {
+    return Result<Request, ExchangeIssue>.Err(_transport_issue(code));
+}
+
+func _head_error(code: HeadCode, position: int): Result<Request, ExchangeIssue> {
+    return Result<Request, ExchangeIssue>.Err(ExchangeIssue { ExchangeCode.InvalidHead, code, position });
+}
+
+// Borrows a single connection for exactly one request. Preserve one read
+// deadline across all chunks. The caller must close the connection.
+pub func read_request(session: Session, body_limit: int, timeout_ms: int): Result<Request, ExchangeIssue> {
+    let connection = net.Connection { session.token };
+    let deadline = _start(timeout_ms);
+    if (deadline < to_i64(0) || body_limit < 0 || body_limit > max_body_limit()) {
+        return _request_error(ExchangeCode.InvalidArgument);
+    }
+    let buffer = new u8[head_limit()];
+    let used = 0;
+    let scan = 0;
+    let head_end = 0;
+    while (head_end == 0) {
+        let remain = len(buffer) - used;
+        if (remain == 0) {
+            return _head_error(HeadCode.HeadLimit, used);
+        }
+        let block = 4096;
+        if (remain < block) { block = remain; }
+        let ms = _left(deadline);
+        if (ms < 0) { return _request_error(ExchangeCode.Io); }
+        if (ms == 0) { return _request_error(ExchangeCode.TimedOut); }
+        let failed = false;
+        let failure = ExchangeCode.Io;
+        epoch {
+            match (net.receive(connection, block, ms)) {
+                case net.ReceiveOutcome.Data(bytes): {
+                    let i = 0;
+                    while (i < len(bytes)) {
+                        buffer[used] = to_u8(byte_at(bytes, i));
+                        used += 1;
+                        i += 1;
+                    }
+                }
+                case net.ReceiveOutcome.End: { failed = true; failure = ExchangeCode.Truncated; }
+                case net.ReceiveOutcome.Failed(kind): { failed = true; failure = _net_issue(kind); }
+            }
+        }
+        if (failed) { return _request_error(failure); }
+        while (used - scan >= 4 && head_end == 0) {
+            if (to_int(buffer[scan]) == 13 && to_int(buffer[scan + 1]) == 10 &&
+                to_int(buffer[scan + 2]) == 13 && to_int(buffer[scan + 3]) == 10) {
+                head_end = scan + 4;
+            }
+            scan += 1;
+        }
+    }
+    let parsed = parse_request_head(string_from_bytes(buffer, head_end), body_limit);
+    match (parsed) {
+        case Result.Ok(head): {
+            if (head.body_bytes == 0) {
+                return Result<Request, ExchangeIssue>.Ok(Request { head.method, head.target, head.http11, head.host, "" });
+            }
+            let body = new u8[head.body_bytes];
+            let stored = 0;
+            while (stored < len(body) && stored < used - head_end) {
+                body[stored] = buffer[head_end + stored];
+                stored += 1;
+            }
+            while (stored < len(body)) {
+                let ms = _left(deadline);
+                if (ms < 0) { return _request_error(ExchangeCode.Io); }
+                if (ms == 0) { return _request_error(ExchangeCode.TimedOut); }
+                let wanted = len(body) - stored;
+                if (wanted > 4096) { wanted = 4096; }
+                let failed = false;
+                let failure = ExchangeCode.Io;
+                epoch {
+                    match (net.receive(connection, wanted, ms)) {
+                        case net.ReceiveOutcome.Data(bytes): {
+                            let i = 0;
+                            while (i < len(bytes)) {
+                                body[stored] = to_u8(byte_at(bytes, i));
+                                stored += 1;
+                                i += 1;
+                            }
+                        }
+                        case net.ReceiveOutcome.End: { failed = true; failure = ExchangeCode.Truncated; }
+                        case net.ReceiveOutcome.Failed(kind): { failed = true; failure = _net_issue(kind); }
+                    }
+                }
+                if (failed) { return _request_error(failure); }
+            }
+            return Result<Request, ExchangeIssue>.Ok(Request { head.method, head.target, head.http11, head.host, string_from_bytes(body, len(body)) });
+        }
+        case Result.Err(problem): { return _head_error(problem.code, problem.position); }
+    }
+}
+
+func _decimal(number: int): string {
+    let power = 1;
+    let digits = 1;
+    while (number / power >= 10) { power *= 10; digits += 1; }
+    let out = new u8[digits];
+    let i = 0;
+    while (i < digits) {
+        out[i] = to_u8(number / power % 10 + 48);
+        power /= 10;
+        i += 1;
+    }
+    return string_from_bytes(out, digits);
+}
+
+func _send(connection: net.Connection, bytes: string, deadline: i64): Result<bool, ExchangeIssue> {
+    let off = 0;
+    while (off < len(bytes)) {
+        let ms = _left(deadline);
+        if (ms < 0) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.Io)); }
+        if (ms == 0) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.TimedOut)); }
+        let want = len(bytes) - off;
+        if (want > 4096) { want = 4096; }
+        let failed = false;
+        let failure = ExchangeCode.Io;
+        epoch {
+            match (net.send_chunk(connection, substr(bytes, off, want), ms)) {
+                case Result.Ok(count): { off += count; }
+                case Result.Err(kind): { failed = true; failure = _net_issue(kind); }
+            }
+        }
+        if (failed) { return Result<bool, ExchangeIssue>.Err(_transport_issue(failure)); }
+    }
+    return Result<bool, ExchangeIssue>.Ok(true);
+}
+
+// Format only the bounded HTTP response head, without opening a socket.
+pub func response_head(status: int, content_type: string, body_length: int): Result<string, ExchangeIssue> {
+    if (status < 200 || status > 599 || len(content_type) == 0 || len(content_type) > 160 ||
+        body_length < 0 || body_length > max_body_limit()) {
+        return Result<string, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument));
+    }
+    let i = 0;
+    while (i < len(content_type)) {
+        let c = byte_at(content_type, i);
+        if (c < 32 || c > 126) { return Result<string, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+        i += 1;
+    }
+    let no_content = status == 204 || status == 205 || status == 304;
+    if (no_content && body_length != 0) { return Result<string, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+    let fields = "Connection: close\r\n";
+    if (status != 204 && status != 304) {
+        fields = fields + "Content-Length: " + _decimal(body_length) + "\r\n";
+    }
+    if (!no_content) { fields = fields + "Content-Type: " + content_type + "\r\n"; }
+    let header = "HTTP/1.1 " + _decimal(status) + " \r\n" + fields + "\r\n";
+    return Result<string, ExchangeIssue>.Ok(header);
+}
+
+// Caller computes the representation body even for HEAD, so the declared
+// length is accurate. The response always requests connection close.
+pub func write_response(session: Session, status: int, content_type: string,
+                        body: string, head_only: bool, timeout_ms: int): Result<bool, ExchangeIssue> {
+    let connection = net.Connection { session.token };
+    let deadline = _start(timeout_ms);
+    if (deadline < to_i64(0)) { return Result<bool, ExchangeIssue>.Err(_transport_issue(ExchangeCode.InvalidArgument)); }
+    match (response_head(status, content_type, len(body))) {
+        case Result.Ok(header): {
+            match (_send(connection, header, deadline)) {
+                case Result.Ok(ok): {
+                    if (head_only || len(body) == 0) { return Result<bool, ExchangeIssue>.Ok(ok); }
+                    return _send(connection, body, deadline);
+                }
+                case Result.Err(kind): { return Result<bool, ExchangeIssue>.Err(kind); }
+            }
+        }
+        case Result.Err(problem): { return Result<bool, ExchangeIssue>.Err(problem); }
+    }
+}

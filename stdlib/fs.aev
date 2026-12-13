@@ -1,0 +1,76 @@
+// Final-component symlink metadata, and bounded, explicit POSIX scratch directories.
+pub enum Kind { Regular, Directory, Symlink, Pipe, Socket, Device, Other }
+pub enum Error { InvalidPath, Limit, Missing, Denied, NotDirectory, NotEmpty, SymlinkLoop, Io, Unavailable }
+
+pub struct Info {
+    kind: Kind,
+    mode: int,
+    size_known: bool,
+    size_bytes: i64
+}
+
+pub func max_path_bytes(): int { return 4096; }
+
+func _error(code: int): Error {
+    return match (code) {
+        case 1 => Error.InvalidPath,
+        case 2 => Error.Limit,
+        case 3 => Error.Missing,
+        case 4 => Error.Denied,
+        case 5 => Error.NotDirectory,
+        case 6 => Error.NotEmpty,
+        case 7 => Error.SymlinkLoop,
+        case 9 => Error.Unavailable,
+        default => Error.Io
+    };
+}
+
+func _inspect(operation: int, path: string): Result<Info, Error> {
+    let wire = fs_path_raw(operation, path);
+    if (len(wire) == 1) { return Result<Info, Error>.Err(_error(byte_at(wire, 0))); }
+    if (len(wire) != 12 || byte_at(wire, 0) != 0 || byte_at(wire, 1) > 6 ||
+        byte_at(wire, 2) > 15 || byte_at(wire, 4) > 127) {
+        return Result<Info, Error>.Err(Error.Io);
+    }
+    let kind = match (byte_at(wire, 1)) {
+        case 0 => Kind.Regular,
+        case 1 => Kind.Directory,
+        case 2 => Kind.Symlink,
+        case 3 => Kind.Pipe,
+        case 4 => Kind.Socket,
+        case 5 => Kind.Device,
+        default => Kind.Other
+    };
+    let mode = byte_at(wire, 2) * 256 + byte_at(wire, 3);
+    let bytes = to_i64(0);
+    let i = 4;
+    while (i < 12) {
+        bytes = bytes * to_i64(256) + to_i64(byte_at(wire, i));
+        i += 1;
+    }
+    return Result<Info, Error>.Ok(Info { kind, mode, kind == Kind.Regular, bytes });
+}
+
+// inspect never follows the final symlink. Intermediate components are normal POSIX lookup.
+pub func inspect(path: string): Result<Info, Error> { return _inspect(0, path); }
+pub func inspect_target(path: string): Result<Info, Error> { return _inspect(1, path); }
+
+// Creates one unique private directory under an explicit trusted parent.
+// If the parent is relative, the returned path is relative too.
+pub func temporary_directory(parent: string): Result<string, Error> {
+    let wire = fs_path_raw(2, parent);
+    if (len(wire) == 1) { return Result<string, Error>.Err(_error(byte_at(wire, 0))); }
+    if (len(wire) <= 1 || len(wire) > max_path_bytes() + 1 || byte_at(wire, 0) != 0) {
+        return Result<string, Error>.Err(Error.Io);
+    }
+    return Result<string, Error>.Ok(substr(wire, 1, len(wire) - 1));
+}
+
+// Removes one empty directory, never follows its final symlink or recurses.
+pub func remove_empty_directory(path: string): Result<bool, Error> {
+    let wire = fs_path_raw(3, path);
+    if (len(wire) != 1) { return Result<bool, Error>.Err(Error.Io); }
+    let status = byte_at(wire, 0);
+    if (status != 0) { return Result<bool, Error>.Err(_error(status)); }
+    return Result<bool, Error>.Ok(true);
+}

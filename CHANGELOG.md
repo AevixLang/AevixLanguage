@@ -6,6 +6,50 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-13
+
+### Added
+
+- Bounded streams over memory, files and TCP, explicit read/write budgets, metadata
+  and private scratch directories, rooted archive output and bounded walk/glob.
+- Seeded random, OS entropy, SHA-256/HMAC-SHA256/CRC32, byte-order and varint helpers,
+  typed deque, min-heap, sorting and binary search.
+- Strict hex/Base64, CSV and streaming CSV, URL components, bounded XML/TOML
+  subsets, byte regex, UTF-8 scalar slicing, and Unicode 17.0.0 normalization
+  and case folding without changing existing byte-string behavior.
+- IPv4/IPv6 TCP listeners and UDP datagrams, strict address parsing and system
+  DNS, bounded HTTP/1.x over TCP, verified HTTPS GET/HEAD/POST, and a
+  single-request TLS server transport for supported builds.
+- Bounded gzip and ZIP Store/Deflate reading, deterministic USTAR and Store ZIP
+  writing, and atomic TAR/ZIP restore into an absent destination. See
+  [Aevix Safe Bundle](examples/aevix-safe-bundle/README.md).
+- Gregorian date arithmetic, UTC wall clock, fixed-offset RFC3339 conversion,
+  and historical TZif lookup with a restricted constant-offset footer.
+- Owned child process handles with explicit waiting and release, bounded escaped
+  stderr logging, and typed application test tallies.
+- Explicit project-mode `aevix build --fetch` installs existing checksum-verified
+  pins before compiling, without rewriting the lock. Build without the flag
+  remains offline.
+
+- [`std:math`](docs/stdlib-math.md): binary64 classifiers, scaled hypot,
+  checked interpolation and explicit fused multiply-add; checked integer
+  power/factorial and widened or checked GCD/LCM. Checked i64 addition and
+  multiplication retain their existing contract.
+
+### Fixed
+
+- Preserve signedness for nested integer remainder expressions.
+- Preserve the full integer literal before explicit fixed-width conversions, including i64 boundaries.
+
+- A lexical binding used as a member receiver is no longer renamed when its
+  name collides with an imported declaration or namespace. Direct named calls
+  and explicitly named types keep their own resolution rules.
+
+- Reuse cached native code without losing the TLS or Unicode dependencies during linking.
+
+[0.18.0 reference](docs/language/0.18.0/README.md) ·
+[Migration from 0.17.0](docs/language/0.18.0/CHANGES.md)
+
 ## [0.17.0] — 2026-12-12
 
 ### Added

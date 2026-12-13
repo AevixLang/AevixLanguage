@@ -452,3 +452,10 @@ def test_example_three_packages_compose(tmp_path):
     dst = str(tmp_path / "packages")
     shutil.copytree(src, dst)
     assert full_program(dst) == ["true", "1", "10", "2"]
+
+
+def test_import_alias_preserves_scoped_member_receivers(tmp_path):
+    fixture = os.path.join(FRONTEND_DIR, FIX, "import_lexical")
+    for name in ("dep.aev", "library.aev", "main.aev"):
+        shutil.copyfile(os.path.join(fixture, name), tmp_path / name)
+    assert full_program(str(tmp_path)) == ["18", "56", "15", "10", "24"]

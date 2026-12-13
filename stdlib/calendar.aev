@@ -1,0 +1,116 @@
+// Proleptic Gregorian dates, with no implicit local time zone.
+pub struct Date { year: int, month: int, day: int }
+pub enum DateError { InvalidDate, InvalidFormat, Range }
+
+pub func is_leap_year(year: int): bool {
+    return year >= 1 && year <= 9999 && year % 4 == 0 &&
+        (year % 100 != 0 || year % 400 == 0);
+}
+
+pub func days_in_month(year: int, month: int): int {
+    if (year < 1 || year > 9999 || month < 1 || month > 12) { return 0; }
+    if (month == 2) {
+        if (is_leap_year(year)) { return 29; }
+        return 28;
+    }
+    if (month == 4 || month == 6 || month == 9 || month == 11) { return 30; }
+    return 31;
+}
+
+pub func valid(value: Date): bool {
+    return value.day > 0 && value.day <= days_in_month(value.year, value.month);
+}
+
+func _days_before_year(year: int): int {
+    let n = year - 1;
+    return n * 365 + n / 4 - n / 100 + n / 400;
+}
+
+func _unix_base(): int { return 719162; }
+
+pub func to_epoch_day(value: Date): Result<int, DateError> {
+    if (!valid(value)) { return Result<int, DateError>.Err(DateError.InvalidDate); }
+    let count = _days_before_year(value.year) + value.day - 1;
+    let month = 1;
+    while (month < value.month) {
+        count += days_in_month(value.year, month);
+        month += 1;
+    }
+    return Result<int, DateError>.Ok(count - _unix_base());
+}
+
+pub func from_epoch_day(value: int): Result<Date, DateError> {
+    let rank = to_i64(value) + to_i64(_unix_base());
+    if (rank < to_i64(0) || rank >= to_i64(_days_before_year(10000))) {
+        return Result<Date, DateError>.Err(DateError.Range);
+    }
+    let day = to_int(rank);
+    let lo = 1;
+    let hi = 10000;
+    while (hi - lo > 1) {
+        let middle = lo + (hi - lo) / 2;
+        if (_days_before_year(middle) <= day) { lo = middle; }
+        else { hi = middle; }
+    }
+    day -= _days_before_year(lo);
+    let month = 1;
+    while (day >= days_in_month(lo, month)) {
+        day -= days_in_month(lo, month);
+        month += 1;
+    }
+    return Result<Date, DateError>.Ok(Date { lo, month, day + 1 });
+}
+
+pub func add_days(value: Date, count: int): Result<Date, DateError> {
+    match (to_epoch_day(value)) {
+        case Result.Ok(day): {
+            let next = to_i64(day) + to_i64(count);
+            let lower = to_i64(-_unix_base());
+            let upper = to_i64(_days_before_year(10000) - 1 - _unix_base());
+            if (next < lower || next > upper) { return Result<Date, DateError>.Err(DateError.Range); }
+            return from_epoch_day(to_int(next));
+        }
+        case Result.Err(problem): { return Result<Date, DateError>.Err(problem); }
+    }
+}
+
+func _digits(input: string, start: int, count: int): int {
+    let i = 0;
+    let value = 0;
+    while (i < count) {
+        let b = byte_at(input, start + i);
+        if (b < 48 || b > 57) { return -1; }
+        value = value * 10 + b - 48;
+        i += 1;
+    }
+    return value;
+}
+
+pub func parse_date(input: string): Result<Date, DateError> {
+    if (len(input) != 10 || byte_at(input, 4) != 45 || byte_at(input, 7) != 45) {
+        return Result<Date, DateError>.Err(DateError.InvalidFormat);
+    }
+    let year = _digits(input, 0, 4);
+    let month = _digits(input, 5, 2);
+    let day = _digits(input, 8, 2);
+    if (year < 0 || month < 0 || day < 0) { return Result<Date, DateError>.Err(DateError.InvalidFormat); }
+    let value = Date { year, month, day };
+    if (!valid(value)) { return Result<Date, DateError>.Err(DateError.InvalidDate); }
+    return Result<Date, DateError>.Ok(value);
+}
+
+pub func format_date(value: Date): Result<string, DateError> {
+    if (!valid(value)) { return Result<string, DateError>.Err(DateError.InvalidDate); }
+    let bytes = new u8[10];
+    let year = value.year;
+    let i = 3;
+    while (i >= 0) {
+        bytes[i] = to_u8(year % 10 + 48);
+        year /= 10;
+        i -= 1;
+    }
+    bytes[4] = to_u8(45); bytes[7] = to_u8(45);
+    bytes[5] = to_u8(value.month / 10 + 48); bytes[6] = to_u8(value.month % 10 + 48);
+    bytes[8] = to_u8(value.day / 10 + 48); bytes[9] = to_u8(value.day % 10 + 48);
+    return Result<string, DateError>.Ok(string_from_bytes(bytes, 10));
+}

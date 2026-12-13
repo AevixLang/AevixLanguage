@@ -1,0 +1,30 @@
+pub enum GzipError { InvalidArgument, Limit, Format, Memory, Unavailable }
+pub func max_bytes(): int { return 16777216; }
+
+func _parse(result: string): Result<string, GzipError> {
+    if (len(result) == 0) { return Result<string, GzipError>.Err(GzipError.Format); }
+    let code = byte_at(result, 0);
+    if (code == 0) { return Result<string, GzipError>.Ok(substr(result, 1, len(result) - 1)); }
+    let error = match (code) {
+        case 1 => GzipError.InvalidArgument,
+        case 2 => GzipError.Limit,
+        case 4 => GzipError.Memory,
+        case 5 => GzipError.Unavailable,
+        default => GzipError.Format
+    };
+    return Result<string, GzipError>.Err(error);
+}
+
+func _transform(data: string, output_limit: int, encode: int): Result<string, GzipError> {
+    if (output_limit < 0) { return Result<string, GzipError>.Err(GzipError.InvalidArgument); }
+    if (output_limit > max_bytes() || len(data) > max_bytes()) { return Result<string, GzipError>.Err(GzipError.Limit); }
+    return _parse(gzip_transform_raw(data, output_limit, encode));
+}
+
+pub func compress(data: string, output_limit: int): Result<string, GzipError> {
+    return _transform(data, output_limit, 1);
+}
+
+pub func decompress(data: string, output_limit: int): Result<string, GzipError> {
+    return _transform(data, output_limit, 0);
+}

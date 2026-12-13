@@ -1,0 +1,354 @@
+// Successful walks are bytewise sorted, without following symbolic links.
+import "std:collections" as collections;
+import "std:fs" as fs;
+import "std:io" as io;
+import "std:path" as path;
+
+pub enum Error {
+    Ok, InvalidArgument, InvalidPattern, EntryLimit, PathLimit, WorkLimit,
+    DirectoryLimit, Missing, Denied, NotDirectory, SymlinkLoop, Unavailable, Io
+}
+pub struct Entries { status: Error, paths: string[], count: int }
+
+func _failed(problem: Error): Entries {
+    return Entries { problem, new string[1], 0 };
+}
+
+pub func max_depth(): int { return 32; }
+pub func max_entries(): int { return 4096; }
+pub func max_pattern_bytes(): int { return 512; }
+pub func max_match_steps(): int { return 2000000; }
+
+struct Frontier { paths: string[], depths: int[], tail: int }
+
+func _fs_error(issue: fs.Error): Error {
+    return match (issue) {
+        case fs.Error.InvalidPath => Error.InvalidArgument,
+        case fs.Error.Limit => Error.PathLimit,
+        case fs.Error.Missing => Error.Missing,
+        case fs.Error.Denied => Error.Denied,
+        case fs.Error.NotDirectory => Error.NotDirectory,
+        case fs.Error.SymlinkLoop => Error.SymlinkLoop,
+        case fs.Error.Unavailable => Error.Unavailable,
+        default => Error.Io
+    };
+}
+
+func _io_error(issue: io.FsKind, reading: bool): Error {
+    if (issue == io.FsKind.Limit) {
+        if (reading) { return Error.EntryLimit; }
+        return Error.DirectoryLimit;
+    }
+    if (issue == io.FsKind.NotFound) { return Error.Missing; }
+    if (issue == io.FsKind.Denied) { return Error.Denied; }
+    if (issue == io.FsKind.InvalidArgument) { return Error.InvalidArgument; }
+    return Error.Io;
+}
+
+func _require_directory(name: string): Result<bool, Error> {
+    match (fs.inspect(name)) {
+        case Result.Ok(info): {
+            if (info.kind != fs.Kind.Directory) {
+                return Result<bool, Error>.Err(Error.NotDirectory);
+            }
+            return Result<bool, Error>.Ok(true);
+        }
+        case Result.Err(problem): { return Result<bool, Error>.Err(_fs_error(problem)); }
+    }
+}
+
+func _drain(handle: io.InputDirectory, root: string, relative: string, level: int, depth: int,
+        entries: ref collections.ListStr, pending: ref Frontier): Result<bool, Error> {
+    while (true) {
+        match (io.read_directory_entry(handle)) {
+            case io.ReadOutcome.Data(name): {
+                let child = path.path_join(relative, name);
+                let full = path.path_join(root, child);
+                if (len(full) > fs.max_path_bytes()) {
+                    return Result<bool, Error>.Err(Error.PathLimit);
+                }
+                if (!collections.list_str_push(entries, child)) {
+                    return Result<bool, Error>.Err(Error.Io);
+                }
+                if (level < depth) {
+                    match (fs.inspect(full)) {
+                        case Result.Ok(info): {
+                            if (info.kind == fs.Kind.Directory) {
+                                pending.paths[pending.tail] = child;
+                                pending.depths[pending.tail] = level;
+                                pending.tail += 1;
+                            }
+                        }
+                        case Result.Err(problem): {
+                            return Result<bool, Error>.Err(_fs_error(problem));
+                        }
+                    }
+                }
+            }
+            case io.ReadOutcome.End: { return Result<bool, Error>.Ok(true); }
+            case io.ReadOutcome.Failed(problem): {
+                return Result<bool, Error>.Err(_io_error(problem, true));
+            }
+        }
+    }
+    return Result<bool, Error>.Err(Error.Io);
+}
+
+func _scan(root: string, relative: string, level: int, depth: int, remaining: int,
+        entries: ref collections.ListStr, pending: ref Frontier): Result<bool, Error> {
+    let dir = path.path_join(root, relative);
+    let currently_directory = _require_directory(dir)?;
+    match (io.open_directory_input(dir, remaining)) {
+        case Result.Ok(handle): {
+            let walked = _drain(handle, root, relative, level, depth, entries, pending);
+            let closed = io.close_directory_input(handle);
+            if (!closed) { return Result<bool, Error>.Err(Error.Io); }
+            return walked;
+        }
+        case Result.Err(problem): { return Result<bool, Error>.Err(_io_error(problem.kind, false)); }
+    }
+}
+
+pub func walk(root: string, depth: int, limit: int): Entries {
+    if (depth < 0 || depth > max_depth() || limit < 0 || limit > max_entries()) {
+        return _failed(Error.InvalidArgument);
+    }
+    match (_require_directory(root)) {
+        case Result.Ok(checked): {}
+        case Result.Err(problem): { return _failed(problem); }
+    }
+    let names = collections.list_str_new();
+    if (depth != 0) {
+        let pending = Frontier { new string[limit + 1], new int[limit + 1], 1 };
+        pending.paths[0] = "";
+        pending.depths[0] = 0;
+        let head = 0;
+        while (head < pending.tail) {
+            let remaining = limit - collections.list_str_len(names);
+            match (_scan(root, pending.paths[head], pending.depths[head] + 1,
+                    depth, remaining, names, pending)) {
+                case Result.Ok(scanned): {}
+                case Result.Err(problem): { return _failed(problem); }
+            }
+            head += 1;
+        }
+    }
+    if (!collections.list_str_sort(names)) { return _failed(Error.Io); }
+    return Entries { Error.Ok, names.items, names.size };
+}
+
+struct Pattern { valid: bool, segments: string[], count: int }
+
+func _bad_pattern(): Pattern { return Pattern { false, new string[1], 0 }; }
+
+func _nul_or_separator(candidate: string, start: int, end: int): int {
+    let index = start;
+    while (index < end) {
+        let byte = byte_at(candidate, index);
+        if (byte == 0 || byte == 47) { return index; }
+        index += 1;
+    }
+    return end;
+}
+
+func _parse_pattern(pattern: string): Pattern {
+    if (len(pattern) == 0 || len(pattern) > max_pattern_bytes()) {
+        return _bad_pattern();
+    }
+    let segments = new string[32];
+    let start = 0;
+    let count = 0;
+    while (start < len(pattern)) {
+        let end = _nul_or_separator(pattern, start, len(pattern));
+        if (count == max_depth() || end == start || (end < len(pattern) && byte_at(pattern, end) != 47) ||
+            end == len(pattern) - 1 && byte_at(pattern, end) == 47) {
+            return _bad_pattern();
+        }
+        let piece = substr(pattern, start, end - start);
+        if (piece == "." || piece == "..") { return _bad_pattern(); }
+        if (piece != "**") {
+            let i = 0;
+            while (i < len(piece)) {
+                let b = byte_at(piece, i);
+                if (b == 92) {
+                    i += 1;
+                    if (i == len(piece)) { return _bad_pattern(); }
+                    let next = byte_at(piece, i);
+                    if (next != 42 && next != 63 && next != 92) {
+                        return _bad_pattern();
+                    }
+                } else if (b == 42 && i + 1 < len(piece) && byte_at(piece, i + 1) == 42) {
+                    return _bad_pattern();
+                }
+                i += 1;
+            }
+        }
+        segments[count] = piece;
+        count += 1;
+        start = end + 1;
+    }
+    return Pattern { true, segments, count };
+}
+
+func _valid_relative(name: string): bool {
+    if (len(name) == 0 || len(name) > fs.max_path_bytes()) { return false; }
+    let count = 0;
+    let start = 0;
+    while (start < len(name)) {
+        let end = _nul_or_separator(name, start, len(name));
+        let width = end - start;
+        if (count == max_depth() || width == 0 || (end < len(name) && byte_at(name, end) != 47) ||
+            end == len(name) - 1 && byte_at(name, end) == 47) { return false; }
+        if (byte_at(name, start) == 46 &&
+            (width == 1 || (width == 2 && byte_at(name, start + 1) == 46))) { return false; }
+        count += 1;
+        start = end + 1;
+    }
+    return true;
+}
+
+func _tick(work: ref int): bool {
+    if (work == 0) { return false; }
+    work -= 1;
+    return true;
+}
+
+// 0 = miss, 1 = match, -1 = configured work exhausted.
+func _segment(segment: string, name: string, start: int, end: int, work: ref int): int {
+    let at = start;
+    let pattern_at = 0;
+    let restart = -1;
+    let span = start;
+    while (at < end) {
+        if (!_tick(work)) { return -1; }
+        let fits = false;
+        let advance = 1;
+        if (pattern_at < len(segment)) {
+            let token = byte_at(segment, pattern_at);
+            if (token == 42) {
+                restart = pattern_at + 1;
+                span = at;
+                pattern_at = restart;
+                continue;
+            }
+            if (token == 92) {
+                token = byte_at(segment, pattern_at + 1);
+                fits = token == byte_at(name, at);
+                advance = 2;
+            } else {
+                fits = token == 63 || token == byte_at(name, at);
+            }
+        }
+        if (fits) {
+            pattern_at += advance;
+            at += 1;
+        } else if (restart >= 0) {
+            span += 1;
+            at = span;
+            pattern_at = restart;
+        } else {
+            return 0;
+        }
+    }
+    while (pattern_at < len(segment) && byte_at(segment, pattern_at) == 42) {
+        if (!_tick(work)) { return -1; }
+        pattern_at += 1;
+    }
+    if (pattern_at == len(segment)) { return 1; }
+    return 0;
+}
+
+func _closure(pattern: Pattern, states: bool[]) {
+    let i = 0;
+    while (i < pattern.count) {
+        if (states[i] && pattern.segments[i] == "**") { states[i + 1] = true; }
+        i += 1;
+    }
+}
+
+struct Matcher { active: bool[], spare: bool[] }
+
+func _match(pattern: Pattern, name: string, arena: Matcher, work: ref int): int {
+    // Character scan, segment-state transitions and epsilon closure all debit
+    // the same aggregate budget. No recursive alternation is used.
+    if (work < len(name) + pattern.count + 1) { return -1; }
+    work -= len(name) + pattern.count + 1;
+    let active = arena.active;
+    let next = arena.spare;
+    let t = 0;
+    while (t <= pattern.count) {
+        active[t] = false;
+        t += 1;
+    }
+    active[0] = true;
+    _closure(pattern, active);
+    let start = 0;
+    while (start < len(name)) {
+        if (work < (pattern.count + 1) * 3) { return -1; }
+        work -= (pattern.count + 1) * 3;
+        let end = _nul_or_separator(name, start, len(name));
+        t = 0;
+        while (t <= pattern.count) {
+            next[t] = false;
+            t += 1;
+        }
+        t = 0;
+        let found = false;
+        while (t < pattern.count) {
+            if (active[t]) {
+                let piece = pattern.segments[t];
+                if (piece == "**") {
+                    next[t] = true;
+                    found = true;
+                } else {
+                    let matched = _segment(piece, name, start, end, work);
+                    if (matched < 0) { return -1; }
+                    if (matched > 0) { next[t + 1] = true; found = true; }
+                }
+            }
+            t += 1;
+        }
+        if (!found) { return 0; }
+        _closure(pattern, next);
+        let swap = active;
+        active = next;
+        next = swap;
+        start = end + 1;
+    }
+    if (active[pattern.count]) { return 1; }
+    return 0;
+}
+
+pub func matches(pattern: string, relative: string): Result<bool, Error> {
+    let compiled = _parse_pattern(pattern);
+    if (!compiled.valid) { return Result<bool, Error>.Err(Error.InvalidPattern); }
+    if (!_valid_relative(relative)) { return Result<bool, Error>.Err(Error.InvalidArgument); }
+    let states = Matcher { new bool[compiled.count + 1], new bool[compiled.count + 1] };
+    let work = max_match_steps();
+    let matched = _match(compiled, relative, states, work);
+    if (matched < 0) { return Result<bool, Error>.Err(Error.WorkLimit); }
+    return Result<bool, Error>.Ok(matched > 0);
+}
+
+pub func glob(root: string, pattern: string, depth: int, limit: int): Entries {
+    let compiled = _parse_pattern(pattern);
+    if (!compiled.valid) { return _failed(Error.InvalidPattern); }
+    let found = walk(root, depth, limit);
+    if (found.status != Error.Ok) { return found; }
+    let states = Matcher { new bool[compiled.count + 1], new bool[compiled.count + 1] };
+    let work = max_match_steps();
+    let output = new string[found.count + 1];
+    let index = 0;
+    let kept = 0;
+    while (index < found.count) {
+        let candidate = found.paths[index];
+        let matched = _match(compiled, candidate, states, work);
+        if (matched < 0) { return _failed(Error.WorkLimit); }
+        if (matched > 0) {
+            output[kept] = candidate;
+            kept += 1;
+        }
+        index += 1;
+    }
+    return Entries { Error.Ok, output, kept };
+}

@@ -1,0 +1,63 @@
+// One-shot digest and MAC helpers; accepting byte strings, not text code points.
+import "std:codec" as codec;
+
+pub enum HashError { InvalidArgument, Limit, Unavailable, Provider }
+
+pub func max_data_bytes(): int { return 16777216; }
+pub func max_key_bytes(): int { return 4096; }
+
+func _digest(operation: int, data: string, key: string, bytes: int): Result<string, HashError> {
+    if (len(data) > max_data_bytes() || len(key) > max_key_bytes()) {
+        return Result<string, HashError>.Err(HashError.Limit);
+    }
+    if (operation == 2 && len(key) == 0) {
+        return Result<string, HashError>.Err(HashError.InvalidArgument);
+    }
+    let wire = hash_digest_raw(operation, data, key);
+    if (len(wire) == 0) { return Result<string, HashError>.Err(HashError.Provider); }
+    let status = byte_at(wire, 0);
+    if (status == 0 && len(wire) == bytes + 1) {
+        return Result<string, HashError>.Ok(substr(wire, 1, bytes));
+    }
+    if (len(wire) != 1) { return Result<string, HashError>.Err(HashError.Provider); }
+    let error = match (status) {
+        case 1 => HashError.InvalidArgument,
+        case 2 => HashError.Limit,
+        case 3 => HashError.Unavailable,
+        default => HashError.Provider
+    };
+    return Result<string, HashError>.Err(error);
+}
+
+func _hex(operation: int, data: string, key: string, bytes: int): Result<string, HashError> {
+    let digest = _digest(operation, data, key, bytes)?;
+    match (codec.hex_encode(digest)) {
+        case Result.Ok(text): { return Result<string, HashError>.Ok(text); }
+        case Result.Err(problem): { return Result<string, HashError>.Err(HashError.Provider); }
+    }
+}
+
+pub func sha256(data: string): Result<string, HashError> {
+    return _digest(0, data, "", 32);
+}
+
+pub func sha256_hex(data: string): Result<string, HashError> {
+    return _hex(0, data, "", 32);
+}
+
+// CRC-32/ISO-HDLC as used by zlib and ZIP. Four raw bytes, big-endian.
+pub func crc32(data: string): Result<string, HashError> {
+    return _digest(1, data, "", 4);
+}
+
+pub func crc32_hex(data: string): Result<string, HashError> {
+    return _hex(1, data, "", 4);
+}
+
+pub func hmac_sha256(key: string, data: string): Result<string, HashError> {
+    return _digest(2, data, key, 32);
+}
+
+pub func hmac_sha256_hex(key: string, data: string): Result<string, HashError> {
+    return _hex(2, data, key, 32);
+}

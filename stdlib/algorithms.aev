@@ -1,0 +1,216 @@
+// Fixed-capacity arena-owned containers and ordered slice algorithms.
+pub enum PutStatus { Added, Full, InvalidState, Unordered }
+pub struct Deque<T> { items: T[], head: int, size: int, owner_epoch: i64 }
+pub struct MinHeap<T> { items: T[], size: int, owner_epoch: i64 }
+
+pub func max_capacity(): int { return 65536; }
+
+pub func new_deque<T>(capacity: int): Deque<T> {
+    if (capacity < 1 || capacity > max_capacity()) {
+        return Deque<T> { new T[1], -1, 0, arena_epoch_id() };
+    }
+    return Deque<T> { new T[capacity], 0, 0, arena_epoch_id() };
+}
+
+func _deque_valid<T>(q: Deque<T>): bool {
+    if (q.owner_epoch != arena_epoch_id()) { return false; }
+    let n: int = len(q.items);
+    return n > 0 && n <= max_capacity() && q.head >= 0 && q.head < n && q.size >= 0 && q.size <= n;
+}
+
+pub func deque_len<T>(q: Deque<T>): int {
+    if (!_deque_valid<T>(q)) { return 0; }
+    return q.size;
+}
+
+pub func deque_capacity<T>(q: Deque<T>): int {
+    if (!_deque_valid<T>(q)) { return 0; }
+    return len(q.items);
+}
+
+pub func deque_push_back<T>(q: ref Deque<T>, value: T): PutStatus {
+    if (!_deque_valid<T>(q)) { return PutStatus.InvalidState; }
+    let n: int = len(q.items);
+    if (q.size == n) { return PutStatus.Full; }
+    q.items[(q.head + q.size) % n] = value;
+    q.size += 1;
+    return PutStatus.Added;
+}
+
+pub func deque_push_front<T>(q: ref Deque<T>, value: T): PutStatus {
+    if (!_deque_valid<T>(q)) { return PutStatus.InvalidState; }
+    let n: int = len(q.items);
+    if (q.size == n) { return PutStatus.Full; }
+    q.head = (q.head + n - 1) % n;
+    q.items[q.head] = value;
+    q.size += 1;
+    return PutStatus.Added;
+}
+
+pub func deque_front<T>(q: Deque<T>): Option<T> {
+    if (!_deque_valid<T>(q) || q.size == 0) { return Option<T>.None; }
+    return Option<T>.Some(q.items[q.head]);
+}
+
+pub func deque_back<T>(q: Deque<T>): Option<T> {
+    if (!_deque_valid<T>(q) || q.size == 0) { return Option<T>.None; }
+    return Option<T>.Some(q.items[(q.head + q.size - 1) % len(q.items)]);
+}
+
+pub func deque_pop_front<T>(q: ref Deque<T>): Option<T> {
+    if (!_deque_valid<T>(q) || q.size == 0) { return Option<T>.None; }
+    let value: T = q.items[q.head];
+    q.head = (q.head + 1) % len(q.items);
+    q.size -= 1;
+    return Option<T>.Some(value);
+}
+
+pub func deque_pop_back<T>(q: ref Deque<T>): Option<T> {
+    if (!_deque_valid<T>(q) || q.size == 0) { return Option<T>.None; }
+    q.size -= 1;
+    return Option<T>.Some(q.items[(q.head + q.size) % len(q.items)]);
+}
+
+pub func deque_clear<T>(q: ref Deque<T>): bool {
+    if (!_deque_valid<T>(q)) { return false; }
+    q.head = 0;
+    q.size = 0;
+    return true;
+}
+
+pub func new_min_heap<T>(capacity: int): MinHeap<T> {
+    if (capacity < 1 || capacity > max_capacity()) {
+        return MinHeap<T> { new T[1], -1, arena_epoch_id() };
+    }
+    return MinHeap<T> { new T[capacity], 0, arena_epoch_id() };
+}
+
+func _heap_valid<T>(h: MinHeap<T>): bool {
+    if (h.owner_epoch != arena_epoch_id()) { return false; }
+    let n: int = len(h.items);
+    return n > 0 && n <= max_capacity() && h.size >= 0 && h.size <= n;
+}
+
+pub func heap_len<T>(h: MinHeap<T>): int {
+    if (!_heap_valid<T>(h)) { return 0; }
+    return h.size;
+}
+
+pub func heap_capacity<T>(h: MinHeap<T>): int {
+    if (!_heap_valid<T>(h)) { return 0; }
+    return len(h.items);
+}
+
+pub func heap_push<T>(h: ref MinHeap<T>, value: T): PutStatus {
+    if (!_heap_valid<T>(h)) { return PutStatus.InvalidState; }
+    if (!(value == value)) { return PutStatus.Unordered; }
+    if (h.size == len(h.items)) { return PutStatus.Full; }
+    let at: int = h.size;
+    while (at > 0) {
+        let parent: int = (at - 1) / 2;
+        if (!(value < h.items[parent])) { break; }
+        h.items[at] = h.items[parent];
+        at = parent;
+    }
+    h.items[at] = value;
+    h.size += 1;
+    return PutStatus.Added;
+}
+
+pub func heap_peek<T>(h: MinHeap<T>): Option<T> {
+    if (!_heap_valid<T>(h) || h.size == 0) { return Option<T>.None; }
+    return Option<T>.Some(h.items[0]);
+}
+
+pub func heap_pop<T>(h: ref MinHeap<T>): Option<T> {
+    if (!_heap_valid<T>(h) || h.size == 0) { return Option<T>.None; }
+    let minimum: T = h.items[0];
+    h.size -= 1;
+    if (h.size == 0) { return Option<T>.Some(minimum); }
+    let last: T = h.items[h.size];
+    let at: int = 0;
+    while (at < h.size / 2) {
+        let child: int = at * 2 + 1;
+        if (child + 1 < h.size && h.items[child + 1] < h.items[child]) { child += 1; }
+        if (!(h.items[child] < last)) { break; }
+        h.items[at] = h.items[child];
+        at = child;
+    }
+    h.items[at] = last;
+    return Option<T>.Some(minimum);
+}
+
+pub func heap_clear<T>(h: ref MinHeap<T>): bool {
+    if (!_heap_valid<T>(h)) { return false; }
+    h.size = 0;
+    return true;
+}
+
+// The input must be sorted ascending with no unordered (NaN) values.
+pub func lower_bound<T>(items: T[], value: T): int {
+    if (!(value == value)) { return -1; }
+    let lo: int = 0;
+    let hi: int = len(items);
+    while (lo < hi) {
+        let middle: int = lo + (hi - lo) / 2;
+        if (items[middle] < value) { lo = middle + 1; }
+        else { hi = middle; }
+    }
+    return lo;
+}
+
+pub func upper_bound<T>(items: T[], value: T): int {
+    if (!(value == value)) { return -1; }
+    let lo: int = 0;
+    let hi: int = len(items);
+    while (lo < hi) {
+        let middle: int = lo + (hi - lo) / 2;
+        if (value < items[middle]) { hi = middle; }
+        else { lo = middle + 1; }
+    }
+    return lo;
+}
+
+pub func binary_find<T>(items: T[], value: T): Option<int> {
+    let i: int = lower_bound<T>(items, value);
+    if (i < 0 || i >= len(items) || items[i] != value) { return Option<int>.None; }
+    return Option<int>.Some(i);
+}
+
+func _sift_down_max<T>(items: T[], root: int, limit: int) {
+    let at: int = root;
+    let value: T = items[at];
+    while (at < limit / 2) {
+        let child: int = at * 2 + 1;
+        if (child + 1 < limit && items[child] < items[child + 1]) { child += 1; }
+        if (!(value < items[child])) { break; }
+        items[at] = items[child];
+        at = child;
+    }
+    items[at] = value;
+}
+
+// A generic worst-case O(n log n) in-place sort; not stable. Reject unordered
+// elements before writing so a NaN error never leaves a partial permutation.
+pub func sort_in_place<T>(items: T[]): bool {
+    let n: int = len(items);
+    let i: int = 0;
+    while (i < n) {
+        if (!(items[i] == items[i])) { return false; }
+        i += 1;
+    }
+    i = n / 2;
+    while (i > 0) {
+        i -= 1;
+        _sift_down_max<T>(items, i, n);
+    }
+    i = n;
+    while (i > 1) {
+        i -= 1;
+        let highest: T = items[0];
+        items[0] = items[i];
+        items[i] = highest;
+        _sift_down_max<T>(items, 0, i);
+    }
+    return true;
+}

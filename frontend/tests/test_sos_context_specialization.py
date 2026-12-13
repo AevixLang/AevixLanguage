@@ -38,6 +38,8 @@ def run_binary(artifacts, *argv):
 
 
 def function_body(ir, name):
+    if name != "main":
+        name = "__aevix_user_" + name
     match = re.search(r"^define[^\n]*@" + re.escape(name) + r"\([^\n]*\{\n(.*?)^}", ir, re.S | re.M)
     assert match, name
     return match.group(1)
@@ -62,18 +64,18 @@ def test_literal_selectors_route_once_to_private_variants(tmp_path):
         assert run_binary(artifacts, "dynamic") == (0, "10\n10\n105\n10\n4\n", "")
         assert "br i1" in function_body(raw, "select")
         main = function_body(raw, "main")
-        assert "define i32 @select(" in optimized
+        assert "define i32 @__aevix_user_select(" in optimized
         if sos:
-            assert raw.count("define internal i32 @select.sos.true(") == 1
-            assert raw.count("define internal i32 @select.sos.false(") == 1
-            assert main.count("call i32 @select.sos.true(") == 2
-            assert main.count("call i32 @select.sos.false(") == 1
-            assert main.count("call i32 @select(") == 1
+            assert raw.count("define internal i32 @__aevix_user_select.sos.true(") == 1
+            assert raw.count("define internal i32 @__aevix_user_select.sos.false(") == 1
+            assert main.count("call i32 @__aevix_user_select.sos.true(") == 2
+            assert main.count("call i32 @__aevix_user_select.sos.false(") == 1
+            assert main.count("call i32 @__aevix_user_select(") == 1
             assert "br i1" not in function_body(raw, "select.sos.true")
             assert "br i1" not in function_body(raw, "select.sos.false")
         else:
             assert ".sos.true" not in raw and ".sos.false" not in raw
-            assert main.count("call i32 @select(") == 4
+            assert main.count("call i32 @__aevix_user_select(") == 4
 
 
 def test_dynamic_arithmetic_error_unchanged_in_specialized_arm(tmp_path):
@@ -129,8 +131,8 @@ def test_original_unselected_branch_still_gets_type_diagnostics(tmp_path):
 )
 def test_ineligible_functions_keep_the_ordinary_call(tmp_path, declarations, invocation, output):
     raw, _, artifacts = successful_build(tmp_path, declarations + invocation, True)
-    assert "call i32 @f(" in function_body(raw, "main")
-    assert "@f.sos." not in raw
+    assert "call i32 @__aevix_user_f(" in function_body(raw, "main")
+    assert "@__aevix_user_f.sos." not in raw
     assert run_binary(artifacts) == (0, output, "")
 
 
@@ -142,11 +144,11 @@ def test_module_and_ast_budgets_fall_back_without_changing_results(tmp_path):
     definitions += "func big(flag: bool, n: int): int { if (flag) { " + ("n += 1; " * 85) + "return n; } else { return n; } }\n"
     calls = "print big(true, 0);\n" + "".join(f"print f{i}(true, 0);\n" for i in range(10))
     raw, _, artifacts = successful_build(tmp_path, definitions + calls, True)
-    assert len(re.findall(r"^define internal i32 @f\d+\.sos\.true\(", raw, re.M)) == 8
+    assert len(re.findall(r"^define internal i32 @__aevix_user_f\d+\.sos\.true\(", raw, re.M)) == 8
     for i in range(10):
         suffix = ".sos.true" if i < 8 else ""
-        assert f"call i32 @f{i}{suffix}(" in function_body(raw, "main")
-    assert "@big.sos." not in raw
+        assert f"call i32 @__aevix_user_f{i}{suffix}(" in function_body(raw, "main")
+    assert "@__aevix_user_big.sos." not in raw
     assert run_binary(artifacts) == (0, "85\n" + "".join(f"{i}\n" for i in range(10)), "")
 
 
@@ -176,7 +178,7 @@ def test_integer_loop_arm_with_local_state_matches_independent_reference(tmp_pat
             assert "while.cond" in function_body(raw, "sample.sos.false")
         assert "while.cond" in function_body(raw, "sample")
         # No assumption that preserved raw variants also survive LLVM O2.
-        assert "define i32 @sample(" in optimized
+        assert "define i32 @__aevix_user_sample(" in optimized
         for seed in range(1, 21):
             acc = seed
             for i in range(9):

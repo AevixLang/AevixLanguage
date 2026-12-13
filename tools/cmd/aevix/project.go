@@ -244,32 +244,38 @@ func executeBuild(opts buildOptions) error {
 	if err != nil {
 		return err
 	}
+	// Validate an explicit destination before the package manager can fetch.
+	var out string
+	if opts.output != "" {
+		out, err = filepath.Abs(opts.output)
+		if err != nil {
+			return err
+		}
+		if err := validateBuildOutput(out, linkFiles); err != nil {
+			return err
+		}
+	}
+	if opts.fetch {
+		// The package manager owns lock parsing, checksum verification and
+		// atomic installation. Fetch progress must not pollute the path on stdout.
+		if err := runPackageManagerAt(rootDir, project.root, []string{"install", "--locked", "--require-checksums"}, nil, os.Stderr, os.Stderr); err != nil {
+			return fmt.Errorf("fetch locked dependencies (ensure aevix.lock exists and matches aevix.toml): %w", err)
+		}
+	}
 	workDir = project.root
 	program, err := buildProject(source, opts.verbose, "", opts.sos, opts.sosReport, opts.profile, os.Stderr, true, nativeBuildInputs{linkFiles, project.signatures})
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(program))
-	var out string
-	if opts.output == "" {
+	if out == "" {
 		out, err = project.defaultExecutable(opts.mode)
-	} else {
-		out, err = filepath.Abs(opts.output)
-	}
-	if err != nil {
-		return err
-	}
-	if strings.EqualFold(filepath.Ext(out), ".aev") || filepath.Base(out) == projectManifest || filepath.Base(out) == "aevix.lock" {
-		return fmt.Errorf("output path %q would overwrite project input", out)
-	}
-	parent, parentErr := filepath.EvalSymlinks(filepath.Dir(out))
-	if len(linkFiles) != 0 && parentErr != nil {
-		return fmt.Errorf("resolve output directory: %w", parentErr)
-	}
-	for _, input := range linkFiles {
-		if filepath.Join(parent, filepath.Base(out)) == input {
-			return fmt.Errorf("output path %q would overwrite native link input", out)
+		if err != nil {
+			return err
 		}
+	}
+	if err := validateBuildOutput(out, linkFiles); err != nil {
+		return err
 	}
 	if opts.profile.debug && runtime.GOOS == "darwin" {
 		err = publishDarwinDebugExecutable(program, out)
@@ -280,6 +286,25 @@ func executeBuild(opts buildOptions) error {
 		return fmt.Errorf("write executable %q: %w", out, err)
 	}
 	fmt.Fprintln(os.Stdout, out)
+	return nil
+}
+
+func validateBuildOutput(out string, linkFiles []string) error {
+	if strings.EqualFold(filepath.Ext(out), ".aev") || filepath.Base(out) == projectManifest || filepath.Base(out) == "aevix.lock" {
+		return fmt.Errorf("output path %q would overwrite project input", out)
+	}
+	if len(linkFiles) == 0 {
+		return nil
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(out))
+	if err != nil {
+		return fmt.Errorf("resolve output directory: %w", err)
+	}
+	for _, input := range linkFiles {
+		if filepath.Join(parent, filepath.Base(out)) == input {
+			return fmt.Errorf("output path %q would overwrite native link input", out)
+		}
+	}
 	return nil
 }
 

@@ -18,6 +18,12 @@ type installLayout struct {
 	Schema  int    `json:"schema"`
 	Version string `json:"version"`
 	Target  string `json:"target"`
+	Unicode *struct {
+		Provider        string            `json:"provider"`
+		ProviderVersion string            `json:"provider_version"`
+		UnicodeVersion  string            `json:"unicode_version"`
+		Files           map[string]string `json:"files"`
+	} `json:"unicode,omitempty"`
 }
 
 func executableRoot(exe string) string {

@@ -27,11 +27,12 @@ llvm::DIFile* CodeGenerator::debug_file(const std::string& source) {
     return entry;
 }
 
-void CodeGenerator::debug_function(llvm::Function* function, const std::string& source, unsigned line) {
+void CodeGenerator::debug_function(llvm::Function* function, const std::string& display,
+                                   const std::string& source, unsigned line) {
     builder->SetCurrentDebugLocation(llvm::DebugLoc{});
     auto* file = debug_file(source);
     auto* signature = debug_info_->createSubroutineType(debug_info_->getOrCreateTypeArray({}));
-    auto* scope = debug_info_->createFunction(file, function->getName(), function->getName(),
+    auto* scope = debug_info_->createFunction(file, display, function->getName(),
                                              file, line, signature, line, llvm::DINode::FlagZero,
                                              llvm::DISubprogram::SPFlagDefinition);
     function->setSubprogram(scope);

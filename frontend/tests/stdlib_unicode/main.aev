@@ -1,0 +1,34 @@
+import "std:unicode" as uni;
+
+func bytes(values: int[]): string {
+    let output = new u8[len(values)];
+    let i = 0;
+    while (i < len(values)) { output[i] = to_u8(values[i]); i += 1; }
+    return string_from_bytes(output, len(output));
+}
+
+func expect(got: Result<string, uni.UnicodeIssue>, want: string) {
+    match (got) {
+        case Result.Ok(value): { assert(value == want); }
+        default: { exit(6); }
+    }
+}
+
+assert(uni.unicode_data_version() == "17.0.0");
+expect(uni.normalize(bytes([101, 204, 129, 0, 88]), uni.NormalizationForm.NFC), bytes([195, 169, 0, 88]));
+expect(uni.normalize("é", uni.NormalizationForm.NFD), bytes([101, 204, 129]));
+expect(uni.normalize("ﬃ", uni.NormalizationForm.NFKC), "ffi");
+expect(uni.normalize("ａ", uni.NormalizationForm.NFKD), "a");
+expect(uni.casefold("Straße Σςİ"), bytes([115, 116, 114, 97, 115, 115, 101, 32, 207, 131, 207, 131, 105, 204, 135]));
+expect(uni.casefold(bytes([69, 204, 129])), bytes([101, 204, 129]));
+expect(uni.casefold(""), "");
+match (uni.casefold(bytes([120, 255]))) {
+    case Result.Err(issue): { assert(issue.code == uni.UnicodeError.InvalidUtf8); assert(issue.offset == 1); }
+    default: { exit(7); }
+}
+let long = new u8[uni.max_input_bytes() + 1];
+match (uni.normalize(string_from_bytes(long, len(long)), uni.NormalizationForm.NFC)) {
+    case Result.Err(issue): { assert(issue.code == uni.UnicodeError.InputTooLarge); assert(issue.offset == 4096); }
+    default: { exit(8); }
+}
+print "unicode integration ok";

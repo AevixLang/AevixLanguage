@@ -1,0 +1,71 @@
+import "std:net" as net;
+import "std:tls" as tls;
+
+func accept_tcp(listener: net.Listener): net.Connection {
+    match (net.accept(listener, 1500)) {
+        case Result.Ok(connection): { return connection; }
+        case Result.Err(problem): { print problem; exit(10); }
+    }
+}
+
+func check_tcp_transferred(connection: net.Connection) {
+    match (net.close_connection(connection)) {
+        case Result.Ok(ok): { exit(11); }
+        case Result.Err(problem): { assert(problem == net.NetError.InvalidArgument); }
+    }
+}
+
+func exchange(l: net.Listener, server: tls.Server) {
+    let idle = accept_tcp(l);
+    match (tls.accept_over(server, idle.token, 100)) {
+        case Result.Ok(session): { exit(12); }
+        case Result.Err(problem): { assert(problem == tls.TlsIssue.TimedOut); }
+    }
+    check_tcp_transferred(idle);
+    let incoming = accept_tcp(l);
+    match (tls.accept_over(server, incoming.token, 1500)) {
+        case Result.Ok(session): {
+            defer tls.discard_on_exit(session);
+            check_tcp_transferred(incoming);
+            let data = "";
+            while (len(data) < 4) {
+                match (tls.receive(session, 4 - len(data), 1500)) {
+                    case tls.ReceiveOutcome.Data(bytes): { data = data + bytes; }
+                    default: { exit(13); }
+                }
+            }
+            match (tls.send_chunk(session, data, 1500)) {
+                case Result.Ok(sent): { assert(sent == 4); }
+                case Result.Err(problem): { exit(14); }
+            }
+            match (tls.close(session, 1000)) {
+                case Result.Ok(ok): { assert(ok); }
+                case Result.Err(problem): { exit(15); }
+            }
+            match (tls.receive(session, 4, 10)) {
+                case tls.ReceiveOutcome.Failed(problem): { assert(problem == tls.TlsIssue.InvalidArgument); }
+                default: { exit(16); }
+            }
+        }
+        case Result.Err(problem): { print problem; exit(17); }
+    }
+}
+
+func run(server: tls.Server) {
+    match (net.listen_loopback(net.Family.IPv4, 0, 3)) {
+        case Result.Ok(listener): {
+            defer net.close_listener_on_exit(listener);
+            match (net.local_port(listener)) {
+                case Result.Ok(port): { print port; assert(stdout_put("")); }
+                case Result.Err(problem): { exit(18); }
+            }
+            exchange(listener, server);
+        }
+        case Result.Err(problem): { exit(19); }
+    }
+}
+match (tls.server_open(arg(0), arg(1))) {
+    case Result.Ok(server): { defer tls.server_close_on_exit(server); run(server); }
+    case Result.Err(problem): { print problem; exit(20); }
+}
+print "PASS TLS handshake deadline, exact bytes and invalidated TCP ownership";

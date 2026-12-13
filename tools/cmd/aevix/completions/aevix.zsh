@@ -29,7 +29,7 @@ _aevix() {
             toolchain) opts=(list which pin install use run) ;;
             update) opts=(--check) ;;
             completions) opts=(bash zsh) ;;
-            build) opts=(-o -v --mode --stage --sos --sos-report --profile-generate --profile) ;;
+            build) opts=(-o -v --mode --stage --fetch --sos --sos-report --profile-generate --profile) ;;
             check) opts=(--project --format) ;;
             run) opts=(-v --sos --) ;;
             fmt) opts=(--check --stdin --help) ;;
@@ -42,12 +42,12 @@ _aevix() {
         case "$cmd/$action/$section" in
             pkg/cache/list) opts=(--json) ;;
             pkg/cache/clean) opts=(--key --all --dry-run) ;;
-            pkg/install/*) opts=(--locked --offline) ;;
+            pkg/install/*) opts=(--locked --offline --require-checksums) ;;
             pkg/update/*) opts=(--name --dry-run) ;;
             cache/list/*) opts=(--json) ;;
             cache/clean/*) opts=(--key --all --dry-run) ;;
             toolchain/pin/*) opts=(--replace) ;;
-            build/*) opts=(-o -v --mode --stage --sos --sos-report --profile-generate --profile) ;;
+            build/*) opts=(-o -v --mode --stage --fetch --sos --sos-report --profile-generate --profile) ;;
             check/*) opts=(--project --format) ;;
             run/*) opts=(-v --sos --) ;;
             fmt/*) opts=(--check --stdin --help) ;;

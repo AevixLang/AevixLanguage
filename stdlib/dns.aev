@@ -1,0 +1,42 @@
+// System name resolution. No network lookup for strict numeric literals.
+pub enum DnsCode { None, InvalidArgument, TimedOut, Busy, NotFound, Temporary, System, TooMany }
+pub struct Address { family: int, scope: u32, text: string }
+pub struct Lookup { code: DnsCode, count: int, addresses: Address[] }
+
+func _dns_code(code: int): DnsCode {
+    if (code == 0) { return DnsCode.None; }
+    if (code == 1) { return DnsCode.InvalidArgument; }
+    if (code == 2) { return DnsCode.TimedOut; }
+    if (code == 3) { return DnsCode.Busy; }
+    if (code == 4) { return DnsCode.NotFound; }
+    if (code == 5) { return DnsCode.Temporary; }
+    if (code == 7) { return DnsCode.TooMany; }
+    return DnsCode.System;
+}
+
+func _dns_error(code: DnsCode): Lookup { return Lookup { code, 0, new Address[1] }; }
+
+// family = 0 for either, 4 for IPv4, or 6 for IPv6.
+pub func resolve(host: string, family: int, timeout_ms: int): Lookup {
+    let blob = dns_resolve_raw(host, family, timeout_ms);
+    if (len(blob) < 2) { return _dns_error(DnsCode.System); }
+    let code = _dns_code(byte_at(blob, 0));
+    if (code != DnsCode.None) { return _dns_error(code); }
+    let count = byte_at(blob, 1);
+    if (count < 1 || count > 16 || len(blob) != 2 + count * 51) { return _dns_error(DnsCode.System); }
+    let items = new Address[count];
+    let i = 0;
+    while (i < count) {
+        let start = 2 + i * 51;
+        let kind = byte_at(blob, start);
+        let width = byte_at(blob, start + 5);
+        if ((kind != 4 && kind != 6) || width < 1 || width > 45) { return _dns_error(DnsCode.System); }
+        let scope = to_u32(byte_at(blob, start + 1));
+        scope = scope * to_u32(256) + to_u32(byte_at(blob, start + 2));
+        scope = scope * to_u32(256) + to_u32(byte_at(blob, start + 3));
+        scope = scope * to_u32(256) + to_u32(byte_at(blob, start + 4));
+        items[i] = Address { kind, scope, substr(blob, start + 6, width) };
+        i += 1;
+    }
+    return Lookup { DnsCode.None, count, items };
+}

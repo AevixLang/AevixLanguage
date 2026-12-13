@@ -1,0 +1,45 @@
+import "std:codec" as c;
+func expects(result: Result<string,c.CodecIssue>, want: string) {
+    match (result) {
+        case Result.Ok(bytes): { assert(bytes == want); }
+        case Result.Err(problem): { print problem.code, problem.position; exit(1); }
+    }
+}
+func failure(result: Result<string,c.CodecIssue>, code: c.CodecCode, pos: int) {
+    match (result) {
+        case Result.Ok(bytes): { exit(2); }
+        case Result.Err(problem): { assert(problem.code == code); assert(problem.position == pos); }
+    }
+}
+func vector(raw: string, encoded: string) {
+    expects(c.base64_encode(raw), encoded);
+    expects(c.base64_decode(encoded), raw);
+}
+vector("", "");
+vector("f", "Zg==");
+vector("fo", "Zm8=");
+vector("foo", "Zm9v");
+vector("foob", "Zm9vYg==");
+vector("fooba", "Zm9vYmE=");
+vector("foobar", "Zm9vYmFy");
+expects(c.hex_encode("foobar"), "666f6f626172");
+expects(c.hex_decode("666F6F626172"), "foobar");
+let data = new u8[4];
+data[0] = to_u8(0); data[1] = to_u8(255); data[2] = to_u8(128); data[3] = to_u8(10);
+let binary = string_from_bytes(data, len(data));
+expects(c.hex_encode(binary), "00ff800a");
+expects(c.hex_decode("00FF800A"), binary);
+vector(binary, "AP+ACg==");
+failure(c.hex_decode("0"), c.CodecCode.InvalidLength, 1);
+failure(c.hex_decode("fG"), c.CodecCode.InvalidDigit, 1);
+failure(c.base64_decode("Zg"), c.CodecCode.InvalidLength, 2);
+failure(c.base64_decode("Zg=A"), c.CodecCode.Padding, 2);
+failure(c.base64_decode("=g=="), c.CodecCode.Padding, 0);
+failure(c.base64_decode("Zg==Zm8="), c.CodecCode.Padding, 2);
+failure(c.base64_decode("Zh=="), c.CodecCode.NonCanonical, 1);
+failure(c.base64_decode("Zm9="), c.CodecCode.NonCanonical, 2);
+failure(c.base64_decode("Z_=="), c.CodecCode.InvalidDigit, 1);
+failure(c.base64_decode("Zg\n="), c.CodecCode.InvalidDigit, 2);
+let over = new u8[c.max_decoded_bytes() + 1];
+failure(c.base64_encode(string_from_bytes(over, len(over))), c.CodecCode.Limit, c.max_decoded_bytes());
+print "codec ok";

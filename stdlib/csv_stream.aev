@@ -1,0 +1,149 @@
+// Stateful, bounded transport for the validated std:csv record codec.
+import "std:csv" as csv;
+import "std:stream" as stream;
+
+pub enum StreamCsvCode {
+    InvalidArgument, Read, RecordLimit, Stopped,
+    UnexpectedQuote, UnclosedQuote, TrailingByte, BareCarriageReturn, TooManyFields, Syntax
+}
+pub struct StreamCsvIssue {
+    code: StreamCsvCode,
+    position: i64
+}
+pub struct Reader {
+    file_input: bool,
+    input_bytes: string,
+    input_token: int,
+    input_cursor: int,
+    chunk: u8[],
+    chunk_at: int,
+    chunk_len: int,
+    row: u8[],
+    offset: i64,
+    eof: bool,
+    failed: bool
+}
+
+func _open(bytes: string, token: int, file: bool, chunk_bytes: int, record_bytes: int): Reader {
+    if (chunk_bytes < 1 || chunk_bytes > stream.max_chunk() ||
+        record_bytes < 1 || record_bytes > csv.max_bytes() || (file && token <= 0)) {
+        let empty: u8[] = [];
+        return Reader { file, bytes, token, 0, empty, 0, 0, empty, to_i64(0), false, false };
+    }
+    return Reader { file, bytes, token, 0, new u8[chunk_bytes], 0, 0, new u8[record_bytes], to_i64(0), false, false };
+}
+
+pub func from_memory(bytes: string, chunk_bytes: int, record_bytes: int): Reader {
+    return _open(bytes, 0, false, chunk_bytes, record_bytes);
+}
+
+pub func borrow_file(token: int, chunk_bytes: int, record_bytes: int): Reader {
+    return _open("", token, true, chunk_bytes, record_bytes);
+}
+
+// -1 is EOF, -2 is a transport failure. Refill storage belongs to the reader;
+// no temporary string from the inner epoch escapes into that storage.
+func _next_byte(state: ref Reader): int {
+    if (state.chunk_at >= state.chunk_len) {
+        let size = len(state.chunk);
+        let status = -2;
+        epoch {
+            let input = stream.from_memory(state.input_bytes);
+            if (state.file_input) { input = stream.borrow_file(state.input_token); }
+            else { input.cursor = state.input_cursor; }
+            let result = stream.read(ref input, size);
+            if (!state.file_input) { state.input_cursor = input.cursor; }
+            match (result) {
+                case stream.ReadOutcome.Data(bytes): {
+                    let count = len(bytes);
+                    if (count > 0 && count <= size) {
+                        let j = 0;
+                        while (j < count) {
+                            state.chunk[j] = to_u8(byte_at(bytes, j));
+                            j += 1;
+                        }
+                        state.chunk_at = 0;
+                        state.chunk_len = count;
+                        status = 0;
+                    }
+                }
+                case stream.ReadOutcome.End: { status = -1; }
+                case stream.ReadOutcome.Failed(kind): { status = -2; }
+            }
+        }
+        if (status != 0) { return status; }
+    }
+    let b = to_int(state.chunk[state.chunk_at]);
+    state.chunk_at += 1;
+    return b;
+}
+
+func _fail(state: ref Reader, code: StreamCsvCode): Result<Option<string[]>, StreamCsvIssue> {
+    state.failed = true;
+    return Result<Option<string[]>, StreamCsvIssue>.Err(
+        StreamCsvIssue { code, state.offset });
+}
+
+pub func next(state: ref Reader): Result<Option<string[]>, StreamCsvIssue> {
+    if (state.failed) { return _fail(ref state, StreamCsvCode.Stopped); }
+    if (state.eof) { return Result<Option<string[]>, StreamCsvIssue>.Ok(Option<string[]>.None); }
+    if (len(state.chunk) < 1 || len(state.chunk) > stream.max_chunk() ||
+        state.chunk_at < 0 || state.chunk_len < state.chunk_at ||
+        state.chunk_len > len(state.chunk) || len(state.row) < 1 ||
+        len(state.row) > csv.max_bytes() || state.offset < 0) {
+        return _fail(ref state, StreamCsvCode.InvalidArgument);
+    }
+    let start = state.offset;
+    let used = 0;
+    let phase = 0; // 0 field start, 1 unquoted, 2 quoted, 3 after quote, 4 after CR
+    while (true) {
+        let b = _next_byte(ref state);
+        if (b == -2) { return _fail(ref state, StreamCsvCode.Read); }
+        if (b == -1) { state.eof = true; break; }
+        if (used == len(state.row) || state.offset == 9223372036854775807) {
+            return _fail(ref state, StreamCsvCode.RecordLimit);
+        }
+        state.row[used] = to_u8(b);
+        used += 1;
+        state.offset += 1;
+        if (phase == 4) { break; } // the shared codec validates CR followed by LF
+        if (phase == 2) {
+            if (b == 34) { phase = 3; }
+        } else if (phase == 3 && b == 34) {
+            phase = 2;
+        } else if (phase == 0 && b == 34) {
+            phase = 2;
+        } else if (b == 10) {
+            break;
+        } else if (b == 13) {
+            phase = 4;
+        } else if (b == 44) {
+            phase = 0;
+        } else {
+            phase = 1;
+        }
+    }
+    if (used == 0) {
+        return Result<Option<string[]>, StreamCsvIssue>.Ok(Option<string[]>.None);
+    }
+    let record = string_from_bytes(state.row, used);
+    let at = 0;
+    let parsed = csv.read_record(record, ref at);
+    match (parsed) {
+        case Result.Ok(row): { return Result<Option<string[]>, StreamCsvIssue>.Ok(row); }
+        case Result.Err(problem): {
+            state.failed = true;
+            let code = match (problem.code) {
+                case csv.CsvCode.UnexpectedQuote => StreamCsvCode.UnexpectedQuote,
+                case csv.CsvCode.UnclosedQuote => StreamCsvCode.UnclosedQuote,
+                case csv.CsvCode.TrailingByte => StreamCsvCode.TrailingByte,
+                case csv.CsvCode.BareCarriageReturn => StreamCsvCode.BareCarriageReturn,
+                case csv.CsvCode.TooManyFields => StreamCsvCode.TooManyFields,
+                default => StreamCsvCode.Syntax
+            };
+            return Result<Option<string[]>, StreamCsvIssue>.Err(
+                StreamCsvIssue { code, start + to_i64(problem.position) });
+        }
+    }
+    return _fail(ref state, StreamCsvCode.Syntax);
+}

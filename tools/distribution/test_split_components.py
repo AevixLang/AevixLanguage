@@ -22,6 +22,10 @@ class SplitDistributionTest(TestCase):
                 "libexec/aevix/lib/libLLVM.dylib": b"loader library",
                 "libexec/aevix/llvm/bin/opt": b"LLVM native tool",
                 "share/aevix/install.json": b"version",
+                "libexec/aevix/tls/libaevix-tls.a": b"TLS glue",
+                "libexec/aevix/tls/libssl.a": b"static OpenSSL",
+                "libexec/aevix/tls/libcrypto.a": b"static crypto",
+                "share/aevix/licenses/OpenSSL.txt": b"public notice",
             }
             for name, value in contents.items():
                 target = stage / name
@@ -31,7 +35,7 @@ class SplitDistributionTest(TestCase):
                     target.chmod(0o755)
             first_path, second_path = root / "x", root / "y"
             first = emit_split_packages(stage, first_path, "0.16.0", "darwin-arm64", "ab" * 32)
-            (stage / "bin/aevix").write_bytes(b"new language")
+            (stage / "libexec/aevix/tls/libssl.a").write_bytes(b"updated TLS provider")
             second = emit_split_packages(stage, second_path, "0.17.0", "darwin-arm64", "ab" * 32)
             self.assertEqual(first["llvm"], second["llvm"])
             self.assertNotEqual(first["core"]["sha256"], second["core"]["sha256"])
@@ -45,6 +49,8 @@ class SplitDistributionTest(TestCase):
                 with tarfile.open(bundle) as archive:
                     for member in archive:
                         if member.isfile():
+                            if "/tls/" in member.name or member.name.endswith("OpenSSL.txt"):
+                                self.assertEqual(part, "core")
                             self.assertNotIn(member.name, complete)
                             with archive.extractfile(member) as f:
                                 complete[member.name] = f.read()

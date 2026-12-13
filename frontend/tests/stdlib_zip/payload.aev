@@ -1,0 +1,88 @@
+import "std:zip" as z;
+import "std:io" as io;
+
+func inspect(path: string) {
+    let a = io.read_file(path);
+    match (z.open_directory(a)) {
+        case Result.Ok(directory): {
+            assert(directory.entries == 3);
+            let at = directory.start;
+            let number = 0;
+            while (number < directory.entries) {
+                match (z.read_entry(a, directory, at, 1200)) {
+                    case Result.Ok(entry): {
+                        if (number == 0) { assert(entry.directory && entry.name == "folder"); }
+                        if (number == 1) {
+                            assert(!entry.directory && entry.name == "folder/raw.bin" && entry.method == 0);
+                            assert(entry.expanded == 4 && entry.compressed == 4);
+                            assert(byte_at(a, entry.data_start + 1) == 0);
+                            assert(byte_at(a, entry.data_start + 2) == 255);
+                        }
+                        if (number == 2) {
+                            assert(entry.method == 8 && entry.expanded == 1200 && entry.compressed < 1200);
+                        }
+                        match (z.read_payload(a, entry, 1200)) {
+                            case Result.Ok(bytes): {
+                                if (number == 0) { assert(len(bytes) == 0); }
+                                if (number == 1) {
+                                    assert(len(bytes) == 4 && byte_at(bytes, 0) == 65 && byte_at(bytes, 1) == 0);
+                                    assert(byte_at(bytes, 2) == 255 && byte_at(bytes, 3) == 122);
+                                }
+                                if (number == 2) {
+                                    assert(len(bytes) == 1200);
+                                    let v = 0;
+                                    while (v < 1200) { assert(byte_at(bytes, v) == 97 + v % 3); v += 1; }
+                                }
+                            }
+                            case Result.Err(problem): { print problem.code; exit(20); }
+                        }
+                        at = entry.next;
+                    }
+                    case Result.Err(problem): { print problem.code, problem.position; exit(10); }
+                }
+                number += 1;
+            }
+            assert(at == directory.end);
+        }
+        case Result.Err(problem): { print problem.code, problem.position; exit(11); }
+    }
+}
+
+func entry_error(path: string, issue: z.ZipCode) {
+    let bytes = io.read_file(path);
+    match (z.open_directory(bytes)) {
+        case Result.Ok(directory): {
+            match (z.read_entry(bytes, directory, directory.start, 1200)) {
+                case Result.Ok(entry): { exit(12); }
+                case Result.Err(problem): { assert(problem.code == issue); }
+            }
+        }
+        case Result.Err(problem): { exit(13); }
+    }
+}
+inspect("fixtures/valid.zip");
+let changed = io.read_file("fixtures/bad-content.zip");
+match (z.open_directory(changed)) {
+    case Result.Ok(directory): {
+        match (z.read_entry(changed, directory, directory.start, 1200)) {
+            case Result.Ok(first): {
+                match (z.read_entry(changed, directory, first.next, 1200)) {
+                    case Result.Ok(entry): {
+                        match (z.read_payload(changed, entry, 3)) {
+                            case Result.Err(problem): { assert(problem.code == z.ZipCode.Limit); }
+                            default: { exit(21); }
+                        }
+                        match (z.read_payload(changed, entry, 4)) {
+                            case Result.Err(problem): { assert(problem.code == z.ZipCode.Integrity); }
+                            default: { exit(22); }
+                        }
+                    }
+                    case Result.Err(problem): { exit(23); }
+                }
+            }
+            case Result.Err(problem): { exit(24); }
+        }
+    }
+    case Result.Err(problem): { exit(25); }
+}
+print "zip payload ok";

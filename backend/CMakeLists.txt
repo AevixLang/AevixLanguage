@@ -95,9 +95,49 @@ set(RUNTIME_OBJ ${CMAKE_BINARY_DIR}/runtime.o)
 add_custom_command(
     OUTPUT ${RUNTIME_OBJ}
     COMMAND ${CMAKE_C_COMPILER} -c ${CMAKE_CURRENT_SOURCE_DIR}/src/aevix_runtime.c -o ${RUNTIME_OBJ}
-    DEPENDS src/aevix_runtime.c src/aevix_terminal_input.inc src/aevix_process.inc src/aevix_task_pair.inc src/aevix_scalar_pool.inc src/aevix_fifo_input.inc
+    DEPENDS src/aevix_runtime.c src/aevix_terminal_input.inc src/aevix_process.inc src/aevix_net_tcp.inc src/aevix_net_udp.inc src/aevix_net_udp.h src/aevix_dns.inc src/aevix_dns.h src/aevix_https.inc src/aevix_gzip.inc src/aevix_hash.inc src/aevix_fs.inc src/aevix_rooted_output.inc src/aevix_task_pair.inc src/aevix_scalar_pool.inc src/aevix_fifo_input.inc
 )
 add_custom_target(aevix-runtime ALL DEPENDS ${RUNTIME_OBJ})
+add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND DEPENDS src/aevix_wallclock.inc)
+
+# Keep Unicode code/data out of ordinary program executables. The CLI supplies
+# this archive only when the program's IR references the Unicode raw ABI.
+add_library(aevix-unicode STATIC
+    src/aevix_unicode_bridge.c src/aevix_unicode_adapter.c src/aevix_utf8proc.c)
+set_target_properties(aevix-unicode PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/unicode"
+    ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/unicode")
+
+add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND
+    DEPENDS src/aevix_child.inc src/aevix_child.h src/aevix_child_adapter.inc)
+
+
+add_custom_command(OUTPUT ${RUNTIME_OBJ} APPEND
+    DEPENDS src/aevix_entropy.c src/aevix_entropy.h src/entropy-adapter.inc)
+
+# TLS uses an explicit OpenSSL 3 prefix verified by the distribution
+# builder. Plain source builds and old installed toolchains need no TLS.
+set(AEVIX_OPENSSL_PREFIX "" CACHE PATH "Verified static OpenSSL 3 prefix")
+if(NOT AEVIX_OPENSSL_PREFIX AND DEFINED ENV{AEVIX_OPENSSL_PREFIX})
+    set(AEVIX_OPENSSL_PREFIX "$ENV{AEVIX_OPENSSL_PREFIX}")
+endif()
+if(UNIX AND AEVIX_OPENSSL_PREFIX)
+    foreach(required include/openssl/ssl.h lib/libssl.a lib/libcrypto.a)
+        if(NOT EXISTS "${AEVIX_OPENSSL_PREFIX}/${required}")
+            message(FATAL_ERROR "Verified OpenSSL 3 prefix lacks ${required}")
+        endif()
+    endforeach()
+    add_library(aevix-tls STATIC src/aevix_tls_server.c)
+    target_include_directories(aevix-tls PRIVATE "${AEVIX_OPENSSL_PREFIX}/include")
+    set_target_properties(aevix-tls PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tls")
+    add_custom_command(TARGET aevix-tls POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${AEVIX_OPENSSL_PREFIX}/lib/libssl.a" "${CMAKE_BINARY_DIR}/tls/libssl.a"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${AEVIX_OPENSSL_PREFIX}/lib/libcrypto.a" "${CMAKE_BINARY_DIR}/tls/libcrypto.a")
+endif()
 
 llvm_map_components_to_libnames(llvm_libs core executionengine orcjit native)
 target_link_libraries(aevix-backend ${llvm_libs})
@@ -109,6 +149,6 @@ if(UNIX AND AEVIX_RUNTIME_TESTS)
     enable_testing()
     find_package(Threads REQUIRED)
     add_executable(aevix-process-runtime-test tests/process_runtime.c src/aevix_runtime.c)
-    target_link_libraries(aevix-process-runtime-test PRIVATE Threads::Threads m)
+    target_link_libraries(aevix-process-runtime-test PRIVATE Threads::Threads m ${CMAKE_DL_LIBS})
     add_test(NAME bounded-process-runtime COMMAND aevix-process-runtime-test)
 endif()

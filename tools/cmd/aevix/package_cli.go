@@ -10,6 +10,10 @@ import (
 )
 
 func runPackageManager(root string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	return runPackageManagerAt(root, "", args, stdin, stdout, stderr)
+}
+
+func runPackageManagerAt(root, directory string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	dir, err := filepath.Abs(root)
 	if err != nil {
 		return err
@@ -31,6 +35,7 @@ func runPackageManager(root string, args []string, stdin io.Reader, stdout, stde
 	}
 	// An absolute path deliberately avoids a different version on PATH.
 	cmd := exec.Command(path, args...)
+	cmd.Dir = directory
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	return cmd.Run()
 }

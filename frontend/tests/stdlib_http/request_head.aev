@@ -1,0 +1,41 @@
+import "std:http" as h;
+
+func issue(input: string, maximum: int, code: h.HeadCode) {
+    match (h.parse_request_head(input, maximum)) {
+        case Result.Ok(head): { print head.method; exit(1); }
+        case Result.Err(problem): { assert(problem.code == code); }
+    }
+}
+
+let prefix = "POST /api/data?q=x%20y HTTP/1.1\r\nHOST: [::1]:8080\r\ncontent-Length:\t3 \r\nX-Test: ok\r\n\r\n";
+let i = 0;
+while (i < len(prefix)) {
+    issue(substr(prefix, 0, i), 3, h.HeadCode.NeedMore);
+    i += 1;
+}
+match (h.parse_request_head(prefix + "xyz", 3)) {
+    case Result.Ok(head): {
+        assert(head.method == "POST" && head.target == "/api/data?q=x%20y");
+        assert(head.http11 && head.host == "[::1]:8080");
+        assert(head.body_bytes == 3 && head.body_start == len(prefix));
+    }
+    case Result.Err(problem): { print problem.code, problem.position; exit(2); }
+}
+issue(prefix, 2, h.HeadCode.BodyLimit);
+issue("GET / HTTP/1.1\r\n\r\n", 0, h.HeadCode.Host);
+issue("GET / HTTP/1.1\r\nHost: x\r\nHOST: x\r\n\r\n", 0, h.HeadCode.Host);
+issue("GET / HTTP/1.1\r\nHost: user@x\r\n\r\n", 0, h.HeadCode.Host);
+issue("GET / HTTP/1.1\r\nHost: x/y\r\n\r\n", 0, h.HeadCode.Host);
+issue("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\ncontent-length: 1\r\n\r\n", 5, h.HeadCode.Length);
+issue("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: +1\r\n\r\n", 5, h.HeadCode.Length);
+issue("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", 5, h.HeadCode.Unsupported);
+issue("GET / HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n\r\n", 5, h.HeadCode.Unsupported);
+issue("GET / HTTP/1.1\r\nHost: x\r\nX-Test:\r\n continuation\r\n\r\n", 5, h.HeadCode.Header);
+issue("GET / HTTP/1.1\r\nHost: x\n\r\n", 5, h.HeadCode.Header);
+issue("GET /%G0 HTTP/1.1\r\nHost: x\r\n\r\n", 5, h.HeadCode.RequestLine);
+issue("GET http://x/ HTTP/1.1\r\nHost: x\r\n\r\n", 5, h.HeadCode.RequestLine);
+match (h.parse_request_head("GET / HTTP/1.0\r\n\r\n", 0)) {
+    case Result.Ok(head): { assert(!head.http11 && head.host == "" && head.body_bytes == 0); }
+    case Result.Err(problem): { exit(3); }
+}
+print "http head ok";

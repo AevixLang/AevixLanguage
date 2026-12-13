@@ -78,6 +78,14 @@ TOML
 aevix test
 aevix build -o "./hello"
 test "$(./hello)" = 42
+if [ "${AEVIX_EXPECT_TLS:-0}" = 1 ]; then
+    test -n "$report_root"
+    sh "$report_root/tools/distribution/check_tls_consumer.sh" "$prefix/bin/aevix" "$report_python" "$report_root"
+fi
+if [ "${AEVIX_EXPECT_UNICODE:-0}" = 1 ]; then
+    test -n "$report_root"
+    sh "$report_root/tools/distribution/check_unicode_consumer.sh" "$prefix" "$version" "$report_root"
+fi
 printf 'print missing;\n' > bad.aev
 if aevix check bad.aev >out.log 2>err.log; then
     printf '%s\n' 'Unresolved symbol was accepted' >&2

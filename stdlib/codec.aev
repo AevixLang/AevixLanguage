@@ -1,0 +1,138 @@
+// Binary-safe Base16 and RFC 4648 padded Base64 with canonical pad bits.
+pub enum CodecCode { Limit, InvalidLength, InvalidDigit, Padding, NonCanonical }
+pub struct CodecIssue { code: CodecCode, position: int }
+
+pub func max_decoded_bytes(): int { return 1048576; }
+
+func _issue(code: CodecCode, position: int): Result<string, CodecIssue> {
+    return Result<string, CodecIssue>.Err(CodecIssue { code, position });
+}
+
+func _hex_value(b: int): int {
+    if (b >= 48 && b <= 57) { return b - 48; }
+    if (b >= 65 && b <= 70) { return b - 55; }
+    if (b >= 97 && b <= 102) { return b - 87; }
+    return -1;
+}
+
+pub func hex_encode(input: string): Result<string, CodecIssue> {
+    let n = len(input);
+    if (n > max_decoded_bytes()) { return _issue(CodecCode.Limit, max_decoded_bytes()); }
+    if (n == 0) { return Result<string, CodecIssue>.Ok(""); }
+    let digits = "0123456789abcdef";
+    let out = new u8[n * 2];
+    let i = 0;
+    while (i < n) {
+        let b = byte_at(input, i);
+        out[i * 2] = to_u8(byte_at(digits, b / 16));
+        out[i * 2 + 1] = to_u8(byte_at(digits, b % 16));
+        i += 1;
+    }
+    return Result<string, CodecIssue>.Ok(string_from_bytes(out, n * 2));
+}
+
+pub func hex_decode(input: string): Result<string, CodecIssue> {
+    let n = len(input);
+    if (n > max_decoded_bytes() * 2) { return _issue(CodecCode.Limit, max_decoded_bytes() * 2); }
+    if (n % 2 != 0) { return _issue(CodecCode.InvalidLength, n); }
+    if (n == 0) { return Result<string, CodecIssue>.Ok(""); }
+    let out = new u8[n / 2];
+    let i = 0;
+    while (i < n) {
+        let hi = _hex_value(byte_at(input, i));
+        if (hi < 0) { return _issue(CodecCode.InvalidDigit, i); }
+        let lo = _hex_value(byte_at(input, i + 1));
+        if (lo < 0) { return _issue(CodecCode.InvalidDigit, i + 1); }
+        out[i / 2] = to_u8(hi * 16 + lo);
+        i += 2;
+    }
+    return Result<string, CodecIssue>.Ok(string_from_bytes(out, n / 2));
+}
+
+func _base64_value(b: int): int {
+    if (b >= 65 && b <= 90) { return b - 65; }
+    if (b >= 97 && b <= 122) { return b - 71; }
+    if (b >= 48 && b <= 57) { return b + 4; }
+    if (b == 43) { return 62; }
+    if (b == 47) { return 63; }
+    return -1;
+}
+
+pub func base64_encode(input: string): Result<string, CodecIssue> {
+    let n = len(input);
+    if (n > max_decoded_bytes()) { return _issue(CodecCode.Limit, max_decoded_bytes()); }
+    if (n == 0) { return Result<string, CodecIssue>.Ok(""); }
+    let digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let size = ((n + 2) / 3) * 4;
+    let out = new u8[size];
+    let i = 0;
+    let j = 0;
+    while (i < n) {
+        let a = byte_at(input, i);
+        let b = 0;
+        let c = 0;
+        let has_b = i + 1 < n;
+        let has_c = i + 2 < n;
+        if (has_b) { b = byte_at(input, i + 1); }
+        if (has_c) { c = byte_at(input, i + 2); }
+        out[j] = to_u8(byte_at(digits, a / 4));
+        out[j + 1] = to_u8(byte_at(digits, (a % 4) * 16 + b / 16));
+        out[j + 2] = to_u8(61);
+        out[j + 3] = to_u8(61);
+        if (has_b) { out[j + 2] = to_u8(byte_at(digits, (b % 16) * 4 + c / 64)); }
+        if (has_c) { out[j + 3] = to_u8(byte_at(digits, c % 64)); }
+        i += 3;
+        j += 4;
+    }
+    return Result<string, CodecIssue>.Ok(string_from_bytes(out, size));
+}
+
+pub func base64_decode(input: string): Result<string, CodecIssue> {
+    let n = len(input);
+    let limit = ((max_decoded_bytes() + 2) / 3) * 4;
+    if (n > limit) { return _issue(CodecCode.Limit, limit); }
+    if (n % 4 != 0) { return _issue(CodecCode.InvalidLength, n); }
+    if (n == 0) { return Result<string, CodecIssue>.Ok(""); }
+    let size = (n / 4) * 3;
+    if (byte_at(input, n - 1) == 61) { size -= 1; }
+    if (byte_at(input, n - 2) == 61) { size -= 1; }
+    if (size > max_decoded_bytes()) { return _issue(CodecCode.Limit, n); }
+    let out = new u8[size];
+    let i = 0;
+    let j = 0;
+    while (i < n) {
+        let a_byte = byte_at(input, i);
+        let b_byte = byte_at(input, i + 1);
+        if (a_byte == 61) { return _issue(CodecCode.Padding, i); }
+        if (b_byte == 61) { return _issue(CodecCode.Padding, i + 1); }
+        let a = _base64_value(a_byte);
+        let b = _base64_value(b_byte);
+        if (a < 0) { return _issue(CodecCode.InvalidDigit, i); }
+        if (b < 0) { return _issue(CodecCode.InvalidDigit, i + 1); }
+        let c_byte = byte_at(input, i + 2);
+        let d_byte = byte_at(input, i + 3);
+        if (c_byte == 61) {
+            if (i + 4 != n || d_byte != 61) { return _issue(CodecCode.Padding, i + 2); }
+            if (b % 16 != 0) { return _issue(CodecCode.NonCanonical, i + 1); }
+            out[j] = to_u8(a * 4 + b / 16);
+        } else {
+            let c = _base64_value(c_byte);
+            if (c < 0) { return _issue(CodecCode.InvalidDigit, i + 2); }
+            if (d_byte == 61) {
+                if (i + 4 != n) { return _issue(CodecCode.Padding, i + 3); }
+                if (c % 4 != 0) { return _issue(CodecCode.NonCanonical, i + 2); }
+                out[j] = to_u8(a * 4 + b / 16);
+                out[j + 1] = to_u8((b % 16) * 16 + c / 4);
+            } else {
+                let v = _base64_value(d_byte);
+                if (v < 0) { return _issue(CodecCode.InvalidDigit, i + 3); }
+                out[j] = to_u8(a * 4 + b / 16);
+                out[j + 1] = to_u8((b % 16) * 16 + c / 4);
+                out[j + 2] = to_u8((c % 4) * 64 + v);
+            }
+        }
+        i += 4;
+        j += 3;
+    }
+    return Result<string, CodecIssue>.Ok(string_from_bytes(out, size));
+}

@@ -34,6 +34,16 @@ yet have source types.
 or a single-stage build. Use `aevix run -- <args...>` for literal application
 arguments, and see [JSON diagnostics](cli-json-diagnostics.md) for tooling.
 
+## Fetch existing locked dependencies before building (Aevix 0.18.0)
+
+From a project directory, use `aevix build --fetch` to install dependencies
+from the existing `aevix.lock` with the package manager bundled with the
+selected toolchain. Remote sources need verified checksums. Missing or stale
+lock data, missing required checksums or a failed fetch stop the build.
+This does not resolve new versions, edit the manifest/lock, or run install
+scripts. An ordinary `aevix build` still never fetches. The option is not
+available with an explicit source path or `--stage`.
+
 ## Select project tests and limit their runtime
 
 ```sh

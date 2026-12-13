@@ -1,17 +1,16 @@
 // std:text — string helpers built on the runtime primitives.
 //
 // Every function here is pure Aevix over the existing string builtins; nothing
-// needs new runtime support. Declarations merge into the flat global namespace,
-// so a name defined here collides with the same name in user code — that clash
-// is a compile error, never a silent shadow.
+// needs new runtime support. A flat import merges public names into the
+// caller; a name collision is a compile error, not silent shadowing.
 
-// true when the string holds no characters.
-func is_empty(s: string) : bool {
+// True when the string holds no bytes.
+pub func is_empty(s: string) : bool {
     return len(s) == 0;
 }
 
 // s repeated n times; n <= 1 yields s unchanged.
-func repeat(s: string, n: int) : string {
+pub func repeat(s: string, n: int) : string {
     if (n <= 1) { return s; }
     let out = "";
     let i = 0;
@@ -23,7 +22,7 @@ func repeat(s: string, n: int) : string {
 }
 
 // left-pad s by whole copies of fill to a minimum byte width.
-func pad_left(s: string, width: int, fill: string) : string {
+pub func pad_left(s: string, width: int, fill: string) : string {
     // Empty fill cannot make progress toward the requested byte width.
     if (len(fill) == 0) { return s; }
     let out = s;
@@ -34,7 +33,7 @@ func pad_left(s: string, width: int, fill: string) : string {
 }
 
 // right-pad s by whole copies of fill to a minimum byte width.
-func pad_right(s: string, width: int, fill: string) : string {
+pub func pad_right(s: string, width: int, fill: string) : string {
     // Empty fill cannot make progress toward the requested byte width.
     if (len(fill) == 0) { return s; }
     let out = s;
@@ -45,7 +44,7 @@ func pad_right(s: string, width: int, fill: string) : string {
 }
 
 // index of the first occurrence of needle in s, or -1 when absent.
-func index_of(s: string, needle: string) : int {
+pub func index_of(s: string, needle: string) : int {
     let n = len(needle);
     if (n == 0) { return 0; }
     let limit = len(s) - n;
@@ -58,7 +57,7 @@ func index_of(s: string, needle: string) : int {
 }
 
 // index of the last occurrence of needle in s, or -1 when absent.
-func last_index_of(s: string, needle: string) : int {
+pub func last_index_of(s: string, needle: string) : int {
     let n = len(needle);
     if (n == 0) { return len(s); }
     let i = len(s) - n;
@@ -70,7 +69,7 @@ func last_index_of(s: string, needle: string) : int {
 }
 
 // how many non-overlapping times needle occurs in s.
-func count(s: string, needle: string) : int {
+pub func count(s: string, needle: string) : int {
     let n = len(needle);
     if (n == 0) { return 0; }
     let total = 0;
@@ -88,19 +87,166 @@ func count(s: string, needle: string) : int {
 }
 
 // drop a leading prefix when present; otherwise return s unchanged.
-func strip_prefix(s: string, prefix: string) : string {
+pub func strip_prefix(s: string, prefix: string) : string {
     if (startswith(s, prefix)) { return substr(s, len(prefix), len(s) - len(prefix)); }
     return s;
 }
 
 // drop a trailing suffix when present; otherwise return s unchanged.
-func strip_suffix(s: string, suffix: string) : string {
+pub func strip_suffix(s: string, suffix: string) : string {
     if (endswith(s, suffix)) { return substr(s, 0, len(s) - len(suffix)); }
     return s;
 }
 
 // a and b compared without regard to ASCII case.
-func equals_ignore_case(a: string, b: string) : bool {
+pub func equals_ignore_case(a: string, b: string) : bool {
     if (len(a) != len(b)) { return false; }
     return upper(a) == upper(b);
+}
+
+// Bounded byte-oriented helpers. Legacy operations above remain unchanged.
+pub enum TextCode { EmptyDelimiter, InvalidLimit, InputTooLarge, OutputTooLarge, TooManyParts }
+pub func text_max_bytes(): int { return 1048576; }
+pub func text_max_parts(): int { return 65536; }
+
+// KMP prefix lengths. Inputs are already bounded and the pattern is nonempty.
+func _text_prefix(pattern: string): int[] {
+    let n = len(pattern);
+    let prefix = new int[n];
+    prefix[0] = 0;
+    let i = 1;
+    let matched = 0;
+    while (i < n) {
+        let b = byte_at(pattern, i);
+        while (matched > 0 && b != byte_at(pattern, matched)) { matched = prefix[matched - 1]; }
+        if (b == byte_at(pattern, matched)) { matched += 1; }
+        prefix[i] = matched;
+        i += 1;
+    }
+    return prefix;
+}
+
+func _text_first(input: string, pattern: string, prefix: int[], start: int): int {
+    let n = len(pattern);
+    let i = start;
+    let matched = 0;
+    while (i < len(input)) {
+        let b = byte_at(input, i);
+        while (matched > 0 && b != byte_at(pattern, matched)) { matched = prefix[matched - 1]; }
+        if (b == byte_at(pattern, matched)) { matched += 1; }
+        if (matched == n) { return i + 1 - n; }
+        i += 1;
+    }
+    return -1;
+}
+
+func _text_count(input: string, pattern: string, prefix: int[], maximum: int): int {
+    let at = 0;
+    let hits = 0;
+    while (hits < maximum) {
+        let found = _text_first(input, pattern, prefix, at);
+        if (found < 0) { return hits; }
+        at = found + len(pattern);
+        hits += 1;
+    }
+    return hits;
+}
+
+func _text_copy(dst: u8[], at: int, src: string, first: int, count: int): int {
+    let i = 0;
+    while (i < count) { dst[at + i] = to_u8(byte_at(src, first + i)); i += 1; }
+    return at + count;
+}
+
+// Split at non-overlapping literal byte sequences and preserve empty fields.
+pub func split_literal(input: string, delimiter: string, max_splits: int): Result<string[], TextCode> {
+    if (max_splits < 0 || max_splits >= text_max_parts()) {
+        return Result<string[], TextCode>.Err(TextCode.InvalidLimit);
+    }
+    if (len(delimiter) == 0) { return Result<string[], TextCode>.Err(TextCode.EmptyDelimiter); }
+    if (len(input) > text_max_bytes() || len(delimiter) > text_max_bytes()) {
+        return Result<string[], TextCode>.Err(TextCode.InputTooLarge);
+    }
+    if (max_splits == 0 || len(delimiter) > len(input)) {
+        let one = new string[1];
+        one[0] = input;
+        return Result<string[], TextCode>.Ok(one);
+    }
+    let table = _text_prefix(delimiter);
+    let count = _text_count(input, delimiter, table, max_splits);
+    let fields = new string[count + 1];
+    let start = 0;
+    let i = 0;
+    while (i < count) {
+        let end = _text_first(input, delimiter, table, start);
+        fields[i] = substr(input, start, end - start);
+        start = end + len(delimiter);
+        i += 1;
+    }
+    fields[count] = substr(input, start, len(input) - start);
+    return Result<string[], TextCode>.Ok(fields);
+}
+
+// Replace at most maximum non-overlapping literal byte matches.
+pub func replace_literal(input: string, needle: string, replacement: string, maximum: int): Result<string, TextCode> {
+    if (maximum < 0 || maximum > text_max_bytes()) {
+        return Result<string, TextCode>.Err(TextCode.InvalidLimit);
+    }
+    if (len(needle) == 0) { return Result<string, TextCode>.Err(TextCode.EmptyDelimiter); }
+    if (len(input) > text_max_bytes() || len(needle) > text_max_bytes() || len(replacement) > text_max_bytes()) {
+        return Result<string, TextCode>.Err(TextCode.InputTooLarge);
+    }
+    if (maximum == 0 || len(needle) > len(input)) { return Result<string, TextCode>.Ok(input); }
+    let table = _text_prefix(needle);
+    let hits = _text_count(input, needle, table, maximum);
+    if (hits == 0) { return Result<string, TextCode>.Ok(input); }
+    let size = len(input) - hits * len(needle);
+    // Check before multiplying, so expansion cannot overflow or overallocate.
+    if (len(replacement) > (text_max_bytes() - size) / hits) {
+        return Result<string, TextCode>.Err(TextCode.OutputTooLarge);
+    }
+    size += hits * len(replacement);
+    if (size == 0) { return Result<string, TextCode>.Ok(""); }
+    let bytes = new u8[size];
+    let start = 0;
+    let at = 0;
+    let i = 0;
+    while (i < hits) {
+        let found = _text_first(input, needle, table, start);
+        at = _text_copy(bytes, at, input, start, found - start);
+        at = _text_copy(bytes, at, replacement, 0, len(replacement));
+        start = found + len(needle);
+        i += 1;
+    }
+    at = _text_copy(bytes, at, input, start, len(input) - start);
+    return Result<string, TextCode>.Ok(string_from_bytes(bytes, at));
+}
+
+pub func join_bounded(parts: string[], separator: string): Result<string, TextCode> {
+    let count = len(parts);
+    if (count > text_max_parts()) { return Result<string, TextCode>.Err(TextCode.TooManyParts); }
+    if (len(separator) > text_max_bytes()) { return Result<string, TextCode>.Err(TextCode.InputTooLarge); }
+    let size = 0;
+    let i = 0;
+    while (i < count) {
+        if (i > 0) {
+            if (len(separator) > text_max_bytes() - size) { return Result<string, TextCode>.Err(TextCode.OutputTooLarge); }
+            size += len(separator);
+        }
+        let part = parts[i];
+        if (len(part) > text_max_bytes() - size) { return Result<string, TextCode>.Err(TextCode.OutputTooLarge); }
+        size += len(part);
+        i += 1;
+    }
+    if (size == 0) { return Result<string, TextCode>.Ok(""); }
+    let bytes = new u8[size];
+    let at = 0;
+    i = 0;
+    while (i < count) {
+        if (i > 0) { at = _text_copy(bytes, at, separator, 0, len(separator)); }
+        let part = parts[i];
+        at = _text_copy(bytes, at, part, 0, len(part));
+        i += 1;
+    }
+    return Result<string, TextCode>.Ok(string_from_bytes(bytes, at));
 }

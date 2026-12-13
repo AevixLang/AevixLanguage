@@ -1,0 +1,28 @@
+// OS-provided secure bytes; distinct from the seeded std:random API.
+pub enum EntropyError { InvalidSize, Limit, Unavailable, Interrupted, System, Memory }
+
+pub func max_bytes(): int { return 65536; }
+
+func _entropy_error(code: int): EntropyError {
+    if (code == 1) { return EntropyError.InvalidSize; }
+    if (code == 2) { return EntropyError.Limit; }
+    if (code == 3) { return EntropyError.Unavailable; }
+    if (code == 4) { return EntropyError.Interrupted; }
+    if (code == 6) { return EntropyError.Memory; }
+    return EntropyError.System;
+}
+
+pub func bytes(count: int): Result<string, EntropyError> {
+    if (count < 0) { return Result<string, EntropyError>.Err(EntropyError.InvalidSize); }
+    if (count > max_bytes()) { return Result<string, EntropyError>.Err(EntropyError.Limit); }
+    if (count == 0) { return Result<string, EntropyError>.Ok(""); }
+    let raw = entropy_bytes_raw(count);
+    if (len(raw) < 1) { return Result<string, EntropyError>.Err(EntropyError.System); }
+    let code = byte_at(raw, 0);
+    if (code != 0) {
+        if (len(raw) != 1) { return Result<string, EntropyError>.Err(EntropyError.System); }
+        return Result<string, EntropyError>.Err(_entropy_error(code));
+    }
+    if (len(raw) != count + 1) { return Result<string, EntropyError>.Err(EntropyError.System); }
+    return Result<string, EntropyError>.Ok(substr(raw, 1, count));
+}

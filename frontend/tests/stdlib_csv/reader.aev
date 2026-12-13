@@ -1,0 +1,106 @@
+import "std:csv" as csv;
+
+func expect_error(source: string, start: int, code: csv.CsvCode, position: int) {
+    let at = start;
+    match (csv.read_record(source, ref at)) {
+        case Result.Ok(value): { exit(1); }
+        case Result.Err(problem): {
+            assert(problem.code == code);
+            assert(problem.position == position);
+        }
+    }
+    assert(at == start);
+}
+
+func expect_eof(source: string, at: ref int) {
+    let before = at;
+    match (csv.read_record(source, ref at)) {
+        case Result.Ok(value): {
+            match (value) {
+                case Option.None: { assert(true); }
+                case Option.Some(fields): { exit(1); }
+            }
+        }
+        case Result.Err(problem): { exit(1); }
+    }
+    assert(at == before);
+}
+
+let empty = 0;
+expect_eof("", ref empty);
+
+let text = ",simple,\"x,y\",\"a\"\"b\",\"λ\r\n雪\",\r\n\r\na,b,";
+let offset = 0;
+match (csv.read_record(text, ref offset)) {
+    case Result.Ok(value): {
+        match (value) {
+            case Option.Some(fields): {
+                assert(len(fields) == 6);
+                assert(fields[0] == "");
+                assert(fields[1] == "simple");
+                assert(fields[2] == "x,y");
+                assert(fields[3] == "a\"b");
+                assert(fields[4] == "λ\r\n雪");
+                assert(fields[5] == "");
+            }
+            case Option.None: { exit(1); }
+        }
+    }
+    case Result.Err(problem): { exit(1); }
+}
+assert(offset == len(text) - 6);
+
+match (csv.read_record(text, ref offset)) {
+    case Result.Ok(value): {
+        match (value) {
+            case Option.Some(fields): {
+                assert(len(fields) == 1 && fields[0] == "");
+            }
+            case Option.None: { exit(1); }
+        }
+    }
+    case Result.Err(problem): { exit(1); }
+}
+match (csv.read_record(text, ref offset)) {
+    case Result.Ok(value): {
+        match (value) {
+            case Option.Some(fields): {
+                assert(len(fields) == 3 && fields[0] == "a" && fields[1] == "b" && fields[2] == "");
+            }
+            case Option.None: { exit(1); }
+        }
+    }
+    case Result.Err(problem): { exit(1); }
+}
+assert(offset == len(text));
+expect_eof(text, ref offset);
+
+expect_error("a", -1, csv.CsvCode.InvalidOffset, -1);
+expect_error("a", 2, csv.CsvCode.InvalidOffset, 2);
+expect_error("a\rb", 0, csv.CsvCode.BareCarriageReturn, 1);
+expect_error("a\n\"b\" x", 2, csv.CsvCode.TrailingByte, 5);
+expect_error("a\n\",b", 2, csv.CsvCode.UnclosedQuote, 5);
+expect_error("b\"", 0, csv.CsvCode.UnexpectedQuote, 1);
+
+let separator_bytes = new u8 [csv.max_fields() - 1];
+for i in 0..<len(separator_bytes) {
+    separator_bytes[i] = to_u8(44);
+}
+let separator_text = string_from_bytes(separator_bytes, len(separator_bytes));
+let limit_offset = 0;
+match (csv.read_record(separator_text, ref limit_offset)) {
+    case Result.Ok(value): {
+        match (value) {
+            case Option.Some(fields): {
+                assert(len(fields) == csv.max_fields());
+                assert(fields[csv.max_fields() - 1] == "");
+            }
+            case Option.None: { exit(1); }
+        }
+    }
+    case Result.Err(problem): { exit(1); }
+}
+expect_error(separator_text + ",", 0, csv.CsvCode.TooManyFields, csv.max_fields());
+
+let oversize = new u8 [csv.max_bytes() + 1];
+expect_error(string_from_bytes(oversize, len(oversize)), 0, csv.CsvCode.InputTooLarge, csv.max_bytes());

@@ -1,0 +1,16 @@
+import "std:math" as math;
+func check_fma(a: float, b: float, c: float, expected: float) {
+    if (math.fused_multiply_add(a, b, c) != expected) { exit(11); }
+}
+let delta = 1.0 / 134217728.0;
+let left = 1.0 + delta;
+let right = 1.0 - delta;
+if (left * right - 1.0 != 0.0) { exit(10); }
+check_fma(left, right, -1.0, -(delta * delta));
+check_fma(2.0, 3.0, 4.0, 10.0);
+let negative_zero = math.fused_multiply_add(-0.0, 2.0, -0.0);
+if (!(1.0 / negative_zero < 0.0)) { exit(12); }
+let infinity = 1.0 / 0.0;
+let indeterminate = math.fused_multiply_add(0.0, infinity, 1.0);
+if (indeterminate == indeterminate) { exit(13); }
+print "fused math ok";

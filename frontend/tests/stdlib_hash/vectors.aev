@@ -1,0 +1,38 @@
+import "std:hash" as hash;
+import "std:codec" as codec;
+
+func expect(actual: Result<string, hash.HashError>, expected: string) {
+    match (actual) {
+        case Result.Ok(value): { assert(value == expected); }
+        case Result.Err(problem): { exit(11); }
+    }
+}
+
+func expect_error(actual: Result<string, hash.HashError>, expected: hash.HashError) {
+    match (actual) {
+        case Result.Ok(value): { exit(12); }
+        case Result.Err(problem): { assert(problem == expected); }
+    }
+}
+
+func decode(input: string): string {
+    match (codec.hex_decode(input)) {
+        case Result.Ok(bytes): { return bytes; }
+        case Result.Err(problem): { exit(13); }
+    }
+}
+
+expect(hash.sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+expect(hash.sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+expect(hash.crc32_hex("123456789"), "cbf43926");
+expect(hash.crc32("123456789"), decode("cbf43926"));
+let data = decode("0080ff00");
+let key = decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+expect(hash.hmac_sha256_hex(key, "Hi There"), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+expect(hash.sha256(data), decode("8233fa52c030218cf2dfaeba9adb96645f22cc83766d412166335a2d49fc73bb"));
+expect(hash.crc32_hex(data), "535539ee");
+expect(hash.hmac_sha256_hex(key, data), "b52e45e51049e9c6863fe1081b0a5318bb88283107ccd991cd7dc0063eaba16a");
+expect_error(hash.hmac_sha256_hex("", data), hash.HashError.InvalidArgument);
+let key_limit = new u8[4097];
+expect_error(hash.hmac_sha256_hex(string_from_bytes(key_limit, 4097), data), hash.HashError.Limit);
+print "hash ok";

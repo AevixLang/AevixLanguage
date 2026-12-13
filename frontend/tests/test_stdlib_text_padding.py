@@ -26,7 +26,7 @@ def test_text_padding_leaves_empty_fill_unchanged(tmp_path):
         print pad_left("a", 3, "0"), pad_right("a", 3, "0");
     ''', encoding="utf-8")
     suffix = ".exe" if os.name == "nt" else ""
-    cli = ROOT / f"aevix{suffix}"
+    cli = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / f"aevix{suffix}"))
     program = tmp_path / f"padding{suffix}"
     env = dict(os.environ, AEVIX_STDLIB=str(ROOT / "stdlib"))
     build = subprocess.run(

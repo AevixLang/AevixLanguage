@@ -1,0 +1,75 @@
+// Per-program assertions that accumulate failures for the CLI test runner.
+import "std:log" as testlog;
+
+pub struct TestTally { test_passes: i64, test_failures: i64, test_output_failed: bool }
+pub func test_tally(): TestTally { return TestTally { to_i64(0), to_i64(0), false }; }
+
+func _test_write(tally: ref TestTally, level: testlog.Level, label: string, detail: string) {
+    let source = label;
+    if (len(source) > 160) { source = substr(source, 0, 160) + "..."; }
+    match (testlog.log_stderr(testlog.log_policy(testlog.Level.Trace), level, source, detail)) {
+        case testlog.LogOutcome.Written: { return; }
+        case testlog.LogOutcome.Filtered: { tally.test_output_failed = true; }
+        case testlog.LogOutcome.Failed(problem): { tally.test_output_failed = true; }
+    }
+}
+
+func _test_pass(tally: ref TestTally): bool {
+    tally.test_passes += to_i64(1);
+    return true;
+}
+func _test_fail(tally: ref TestTally, label: string, detail: string): bool {
+    tally.test_failures += to_i64(1);
+    _test_write(ref tally, testlog.Level.Error, label, detail);
+    return false;
+}
+pub func test_check(tally: ref TestTally, label: string, condition: bool): bool {
+    if (condition) { return _test_pass(ref tally); }
+    return _test_fail(ref tally, label, "condition is false");
+}
+pub func test_check_bytes(tally: ref TestTally, label: string, actual: string, expected: string): bool {
+    let got = len(actual);
+    let want = len(expected);
+    let overlap = got;
+    if (want < overlap) { overlap = want; }
+    let at = 0;
+    while (at < overlap) {
+        let got_byte = byte_at(actual, at);
+        let want_byte = byte_at(expected, at);
+        if (got_byte != want_byte) {
+            return _test_fail(ref tally, label, f"byte {at}: expected {want_byte}, got {got_byte} (lengths {want}/{got})");
+        }
+        at += 1;
+    }
+    if (got != want) { return _test_fail(ref tally, label, f"length: expected {want}, got {got}; matching prefix {at}"); }
+    return _test_pass(ref tally);
+}
+
+pub func test_check_ok<T,E>(tally: ref TestTally, label: string, actual: Result<T,E>): bool {
+    match (actual) {
+        case Result.Ok(payload): { return _test_pass(ref tally); }
+        case Result.Err(problem): { return _test_fail(ref tally, label, "expected Ok, got Err"); }
+    }
+    return false;
+}
+pub func test_check_err<T,E>(tally: ref TestTally, label: string, actual: Result<T,E>): bool {
+    match (actual) {
+        case Result.Err(problem): { return _test_pass(ref tally); }
+        case Result.Ok(payload): { return _test_fail(ref tally, label, "expected Err, got Ok"); }
+    }
+    return false;
+}
+
+pub func test_status(tally: TestTally): int {
+    if (tally.test_output_failed) { return 2; }
+    if (tally.test_failures != to_i64(0)) { return 1; }
+    return 0;
+}
+pub func test_finish(tally: ref TestTally): int {
+    let state = tally.test_failures;
+    let passed = tally.test_passes;
+    let level = testlog.Level.Info;
+    if (state != to_i64(0)) { level = testlog.Level.Error; }
+    _test_write(ref tally, level, "test summary", f"passed={passed} failed={state}");
+    return test_status(tally);
+}
