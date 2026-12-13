@@ -16,7 +16,8 @@ struct ParserSourceHints {
 class Parser {
 public:
     explicit Parser(std::vector<Token> tokens, ParserSourceHints* source_hints = nullptr)
-        : tokens(std::move(tokens)), pos(0), source_hints(source_hints) {}
+        : tokens(std::move(tokens)), pos(0), source_hints(source_hints),
+          allow_nested_result_patterns(!has_builtin_sum_alias(this->tokens)) {}
 
     Program parse() {
         Program prog;
@@ -36,9 +37,10 @@ public:
 
     // parse_expression compiles a standalone expression string into an AST node.
     // f-string interpolation reuses this to expand each embedded `{...}` segment.
-    static ExprPtr parse_expression(const std::string& code) {
+    static ExprPtr parse_expression(const std::string& code, bool allow_nested = true) {
         Lexer lex(code);
         Parser sub(lex.tokenize());
+        sub.allow_nested_result_patterns &= allow_nested;
         ExprPtr result = sub.parse_expr();
         sub.expect(TokType::EOF_TOKEN, "unexpected token in interpolation");
         return result;
@@ -48,6 +50,20 @@ private:
     std::vector<Token> tokens;
     size_t pos;
     ParserSourceHints* source_hints;
+    bool allow_nested_result_patterns;
+    size_t nested_result_count = 0;
+
+    static bool has_builtin_sum_alias(const std::vector<Token>& tokens) {
+        // Imported aliases may be used for ordinary function calls in scalar
+        // match arms, so preserve those expressions before import resolution.
+        for (size_t i = 0; i + 4 < tokens.size(); ++i) {
+            if (tokens[i].type == TokType::KW_IMPORT && tokens[i + 1].type == TokType::STRING &&
+                tokens[i + 2].type == TokType::KW_AS && tokens[i + 3].type == TokType::IDENT &&
+                tokens[i + 4].type == TokType::SEMI && is_builtin_sum(tokens[i + 3].value))
+                return true;
+        }
+        return false;
+    }
 
     // ---- Token utilities ----
 
@@ -309,6 +325,96 @@ private:
         return std::make_shared<Stmt>(If{cond, then_body, else_body});
     }
 
+    static ExprPtr nested_option_pattern(const ExprPtr& value) {
+        const auto* outer = std::get_if<Call>(&value->node);
+        if (!outer || outer->callee != "Result.Ok" || outer->args.size() != 1) return {};
+        const auto& inner = outer->args[0];
+        if (const auto* call = std::get_if<Call>(&inner->node)) {
+            if (call->callee != "Option.Some" && call->callee != "Option.None") return {};
+            if (call->callee != "Option.Some" || !outer->explicit_ref_args.empty() ||
+                !call->explicit_ref_args.empty() || call->args.size() != 1 ||
+                !std::holds_alternative<Variable>(call->args[0]->node))
+                throw SourceError("nested Option pattern requires Option.Some(name) or Option.None by value",
+                                  inner->line, inner->col);
+            return inner;
+        }
+        if (const auto* member = std::get_if<MemberAccess>(&inner->node)) {
+            const auto* owner = std::get_if<Variable>(&member->object->node);
+            if (!owner || owner->name != "Option" ||
+                (member->member != "Some" && member->member != "None")) return {};
+            if (member->member != "None" || !outer->explicit_ref_args.empty())
+                throw SourceError("nested Option pattern requires Option.Some(name) or Option.None by value",
+                                  inner->line, inner->col);
+            return inner;
+        }
+        return {};
+    }
+
+    static bool is_result_error_pattern(const ExprPtr& value) {
+        const auto* call = std::get_if<Call>(&value->node);
+        if (!call) return false;
+        const auto dot = call->callee.rfind('.');
+        if (dot == std::string::npos || call->callee.substr(dot + 1) != "Err") return false;
+        const auto owner = call->callee.substr(0, dot);
+        if (owner == "Result") return true;
+        const auto sum = read_builtin_sum(owner);
+        return sum && sum->kind == "Result";
+    }
+
+    template <class Case, class MakeArm>
+    void lower_nested_result_cases(std::vector<Case>& cases, bool has_default, MakeArm make_arm) {
+        if (!allow_nested_result_patterns) return;
+        const auto first = std::find_if(cases.begin(), cases.end(), [](const Case& arm) {
+            return static_cast<bool>(nested_option_pattern(arm.value));
+        });
+        if (first == cases.end()) return;
+        const int line = first->value->line, col = first->value->col;
+        if (has_default)
+            throw SourceError("nested Result cases require explicit Some, None and Err cases instead of default",
+                              line, col);
+
+        // The source selector remains solely on the outer match. Make the
+        // inner selector a normal payload binding before import resolution;
+        // it then retains the same lexical scope and epoch origin as the
+        // manually nested form. '$' is not a source identifier character.
+        const std::string name = "$MatchOption$" + std::to_string(++nested_result_count);
+        auto hidden = [&] { return std::make_shared<Expr>(Expr{Variable{name}, line, col}); };
+        std::vector<Case> outer;
+        std::vector<Case> inner;
+        size_t group = 0;
+        bool seen_some = false, seen_none = false;
+        for (auto& arm : cases) {
+            auto pattern = nested_option_pattern(arm.value);
+            if (pattern) {
+                const bool some = std::holds_alternative<Call>(pattern->node);
+                auto& seen = some ? seen_some : seen_none;
+                const char* variant = some ? "Some" : "None";
+                if (seen)
+                    throw SourceError(std::string("duplicate case '") + variant + "' in nested Option match",
+                                      pattern->line, pattern->col);
+                seen = true;
+                if (inner.empty()) {
+                    group = outer.size();
+                    auto ok = std::make_shared<Expr>(Expr{Call{"Result.Ok", {hidden()}}, line, col});
+                    outer.push_back(Case{std::move(ok), {}});
+                }
+                inner.push_back(Case{std::move(pattern), std::move(arm.body)});
+            } else {
+                if (!is_result_error_pattern(arm.value))
+                    throw SourceError("nested Result cases can only be combined with Result.Err(name), not a whole Ok case",
+                                      arm.value->line, arm.value->col);
+                outer.push_back(std::move(arm));
+            }
+        }
+        // Requiring both patterns also prevents a user-defined unit enum
+        // named Option with only a None variant from taking this shorthand.
+        if (!seen_some || !seen_none)
+            throw SourceError(std::string("non-exhaustive nested Result match: missing variant '") +
+                              (seen_some ? "None" : "Some") + "' in Ok", line, col);
+        outer[group].body = make_arm(hidden(), std::move(inner), line, col);
+        cases = std::move(outer);
+    }
+
     StmtPtr parse_match() {
         advance(); // match
         expect(TokType::LPAREN, "expected '(' after match");
@@ -342,6 +448,13 @@ private:
             match(TokType::COMMA);
         }
         expect(TokType::RBRACE, "expected '}' after match");
+        lower_nested_result_cases(cases, default_body.has_value(),
+            [](ExprPtr selector, std::vector<MatchCase> arms, int line, int col) {
+                auto nested = std::make_shared<Stmt>(Match{std::move(selector), std::move(arms), std::nullopt});
+                nested->line = line;
+                nested->col = col;
+                return std::vector<StmtPtr>{std::move(nested)};
+            });
         return std::make_shared<Stmt>(Match{scrutinee, cases, default_body});
     }
 
@@ -372,6 +485,11 @@ private:
             match(TokType::COMMA);
         }
         expect(TokType::RBRACE, "expected '}' after match expression");
+        lower_nested_result_cases(cases, default_body.has_value(),
+            [](ExprPtr selector, std::vector<MatchExprCase> arms, int line, int col) {
+                return std::make_shared<Expr>(
+                    Expr{MatchExpr{std::move(selector), std::move(arms), std::nullopt}, line, col});
+            });
         return std::make_shared<Expr>(Expr{MatchExpr{scrutinee, cases, default_body}, sl, sc});
     }
 
@@ -690,7 +808,7 @@ private:
                     throw SourceError("empty {} in f-string", sl, sc);
                 ExprPtr sub;
                 try {
-                    sub = parse_expression(code);
+                    sub = parse_expression(code, allow_nested_result_patterns);
                 } catch (const SourceError& e) {
                     throw SourceError(e.what(), sl, sc);
                 }
