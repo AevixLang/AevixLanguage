@@ -1,0 +1,160 @@
+import "./sqlite.aev" as sql;
+
+enum Status { Accepted, Conflict, Insufficient, Invalid }
+struct Reservation { status: Status, left: i64 }
+struct Prior { found: bool, quantity: i64, left: i64 }
+
+func exec_done(stmt: sql.Statement): Result<bool, sql.Error> {
+    match (sql.step(stmt)) {
+        case sql.Step.Done: { return Result<bool, sql.Error>.Ok(true); }
+        case sql.Step.Failed(problem): { return Result<bool, sql.Error>.Err(problem); }
+        case sql.Step.Row: { return Result<bool, sql.Error>.Err(sql.Error.State); }
+    }
+}
+
+func execute(db: sql.Database, query: string): Result<bool, sql.Error> {
+    let stmt = sql.prepare(db, query)?;
+    defer sql.finalize_on_exit(stmt);
+    return exec_done(stmt);
+}
+
+func required_i64(stmt: sql.Statement, field: int): Result<i64, sql.Error> {
+    match (sql.column_i64(stmt, field)) {
+        case sql.IntColumn.Value(value): { return Result<i64, sql.Error>.Ok(value); }
+        case sql.IntColumn.Null: { return Result<i64, sql.Error>.Err(sql.Error.State); }
+        case sql.IntColumn.Failed(problem): { return Result<i64, sql.Error>.Err(problem); }
+    }
+}
+
+func read_left(db: sql.Database): Result<i64, sql.Error> {
+    let stmt = sql.prepare(db, "SELECT stock FROM inventory WHERE item = 1")?;
+    defer sql.finalize_on_exit(stmt);
+    match (sql.step(stmt)) {
+        case sql.Step.Row: { return required_i64(stmt, 0); }
+        case sql.Step.Done: { return Result<i64, sql.Error>.Err(sql.Error.State); }
+        case sql.Step.Failed(problem): { return Result<i64, sql.Error>.Err(problem); }
+    }
+}
+
+func lookup(db: sql.Database, id: string): Result<Prior, sql.Error> {
+    let stmt = sql.prepare(db, "SELECT quantity, stock_after FROM reservation WHERE id = ?1")?;
+    defer sql.finalize_on_exit(stmt);
+    sql.bind_text(stmt, 1, id)?;
+    match (sql.step(stmt)) {
+        case sql.Step.Row: {
+            let quantity = required_i64(stmt, 0)?;
+            let left = required_i64(stmt, 1)?;
+            return Result<Prior, sql.Error>.Ok(Prior { true, quantity, left });
+        }
+        case sql.Step.Done: { return Result<Prior, sql.Error>.Ok(Prior { false, to_i64(0), to_i64(0) }); }
+        case sql.Step.Failed(problem): { return Result<Prior, sql.Error>.Err(problem); }
+    }
+}
+
+func update_stock(db: sql.Database, stock: i64): Result<bool, sql.Error> {
+    let stmt = sql.prepare(db, "UPDATE inventory SET stock = ?1 WHERE item = 1")?;
+    defer sql.finalize_on_exit(stmt);
+    sql.bind_i64(stmt, 1, stock)?;
+    return exec_done(stmt);
+}
+
+func record(db: sql.Database, id: string, quantity: i64, stock: i64): Result<bool, sql.Error> {
+    let stmt = sql.prepare(db, "INSERT INTO reservation (id, quantity, stock_after) VALUES (?1, ?2, ?3)")?;
+    defer sql.finalize_on_exit(stmt);
+    sql.bind_text(stmt, 1, id)?;
+    sql.bind_i64(stmt, 2, quantity)?;
+    sql.bind_i64(stmt, 3, stock)?;
+    return exec_done(stmt);
+}
+
+// After a successful commit there is no transaction to roll back.
+func rollback_if_open(db: sql.Database) {
+    match (sql.rollback(db)) {
+        case Result.Ok(rolled_back): {}
+        case Result.Err(problem): {}
+    }
+}
+
+func init(path: string): Result<bool, sql.Error> {
+    let db = sql.open_file(path, sql.OpenMode.Create)?;
+    defer sql.close_on_exit(db);
+    sql.begin(db)?;
+    defer rollback_if_open(db);
+    execute(db, "CREATE TABLE IF NOT EXISTS inventory (item INTEGER PRIMARY KEY CHECK(item = 1), stock INTEGER NOT NULL CHECK(stock >= 0)) STRICT")?;
+    execute(db, "CREATE TABLE IF NOT EXISTS reservation (id TEXT PRIMARY KEY NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0), stock_after INTEGER NOT NULL CHECK(stock_after >= 0)) STRICT")?;
+    execute(db, "INSERT OR IGNORE INTO inventory (item, stock) VALUES (1, 10)")?;
+    return sql.commit(db);
+}
+
+func valid_id(id: string): bool {
+    if (len(id) < 1 || len(id) > 48) { return false; }
+    let i = 0;
+    while (i < len(id)) {
+        let c = byte_at(id, i);
+        if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) ||
+              (c >= 97 && c <= 122) || c == 45 || c == 95)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+func parse_quantity(text: string): int {
+    if (len(text) < 1 || len(text) > 4) { return 0; }
+    let i = 0;
+    let value = 0;
+    while (i < len(text)) {
+        let c = byte_at(text, i);
+        if (c < 48 || c > 57) { return 0; }
+        value = value * 10 + c - 48;
+        i += 1;
+    }
+    return value;
+}
+
+func reserve(path: string, id: string, quantity: int): Result<Reservation, sql.Error> {
+    if (!valid_id(id) || quantity <= 0) {
+        return Result<Reservation, sql.Error>.Ok(Reservation { Status.Invalid, to_i64(0) });
+    }
+    let db = sql.open_file(path, sql.OpenMode.ReadWrite)?;
+    defer sql.close_on_exit(db);
+    sql.begin(db)?;
+    defer rollback_if_open(db);
+    let prior = lookup(db, id)?;
+    if (prior.found) {
+        if (prior.quantity != to_i64(quantity)) {
+            return Result<Reservation, sql.Error>.Ok(Reservation { Status.Conflict, to_i64(0) });
+        }
+        return Result<Reservation, sql.Error>.Ok(Reservation { Status.Accepted, prior.left });
+    }
+    let before = read_left(db)?;
+    if (before < to_i64(quantity)) {
+        return Result<Reservation, sql.Error>.Ok(Reservation { Status.Insufficient, before });
+    }
+    let left = before - to_i64(quantity);
+    update_stock(db, left)?;
+    record(db, id, to_i64(quantity), left)?;
+    sql.commit(db)?;
+    return Result<Reservation, sql.Error>.Ok(Reservation { Status.Accepted, left });
+}
+
+if (argc() == 2 && arg(0) == "init") {
+    match (init(arg(1))) {
+        case Result.Ok(created): { print "initialized"; }
+        case Result.Err(problem): { print problem; exit(1); }
+    }
+} else if (argc() == 4 && arg(0) == "reserve") {
+    match (reserve(arg(1), arg(2), parse_quantity(arg(3)))) {
+        case Result.Ok(result): {
+            if (result.status == Status.Accepted) {
+                let left = result.left;
+                print f"accepted {left}";
+            } else if (result.status == Status.Conflict) { print "conflict"; exit(2); }
+            else if (result.status == Status.Insufficient) { print "insufficient"; exit(2); }
+            else { print "invalid"; exit(2); }
+        }
+        case Result.Err(problem): { print problem; exit(1); }
+    }
+} else {
+    print "usage: reservation init DB | reservation reserve DB ID COUNT";
+    exit(2);
+}
