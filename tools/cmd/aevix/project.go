@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -459,6 +460,10 @@ func executeProjectTests(options projectTestOptions) error {
 			report.Failed++
 			result.Status, result.Stage, result.Message = "failed", failureStage, err.Error()
 			fmt.Fprintf(os.Stderr, "FAIL %s: %v\n", label, err)
+			var mismatch *projectTestStdoutMismatch
+			if errors.As(err, &mismatch) {
+				fmt.Fprint(os.Stderr, mismatch.excerpt)
+			}
 		} else {
 			report.Passed++
 			fmt.Fprintf(os.Stderr, "PASS %s\n", label)

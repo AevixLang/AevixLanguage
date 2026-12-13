@@ -132,12 +132,63 @@ func runProjectTestWithExpectation(program, dir string, timeout time.Duration, e
 	if captured.overflow {
 		return fmt.Errorf("test stdout exceeds %d MiB", maxTestStdout>>20)
 	}
-	if !bytes.Equal(captured.buffer.Bytes(), expectedStdout) {
-		pos := 0
-		for pos < captured.buffer.Len() && pos < len(expectedStdout) && captured.buffer.Bytes()[pos] == expectedStdout[pos] {
-			pos++
-		}
-		return fmt.Errorf("stdout differs at byte %d (got %d bytes; %q has %d bytes)", pos+1, captured.buffer.Len(), expect.stdoutFile, len(expectedStdout))
+	return compareProjectTestStdout(expect.stdoutFile, expectedStdout, captured.buffer.Bytes())
+}
+
+// Keep the report's schema-1 message stable; the richer excerpt belongs in
+// the human-readable stderr stream, including when JSON is selected.
+type projectTestStdoutMismatch struct {
+	fixture                          string
+	offset, expectedSize, actualSize int
+	excerpt                          string
+}
+
+func (m *projectTestStdoutMismatch) Error() string {
+	return fmt.Sprintf("stdout differs at byte %d (got %d bytes; %q has %d bytes)", m.offset+1, m.actualSize, m.fixture, m.expectedSize)
+}
+
+func compareProjectTestStdout(fixture string, expected, actual []byte) error {
+	if bytes.Equal(expected, actual) {
+		return nil
 	}
-	return nil
+	offset := 0
+	for offset < len(expected) && offset < len(actual) && expected[offset] == actual[offset] {
+		offset++
+	}
+	prefix := expected[:offset]
+	line := bytes.Count(prefix, []byte{'\n'}) + 1
+	lineStart := bytes.LastIndexByte(prefix, '\n') + 1
+	byteColumn := offset - lineStart + 1
+	const beforeLimit, afterLimit = 32, 48
+	start := max(lineStart, offset-beforeLimit)
+	before := ""
+	if start < offset {
+		before = "  context: "
+		if start > lineStart {
+			before += "... "
+		}
+		before += strconv.Quote(string(prefix[start:])) + "\n"
+	}
+	return &projectTestStdoutMismatch{
+		fixture: fixture, offset: offset, expectedSize: len(expected), actualSize: len(actual),
+		excerpt: fmt.Sprintf("  line %d, byte column %d (first difference)\n%s  - want: %s\n  + got:  %s\n",
+			line, byteColumn, before, stdoutExcerpt(expected[offset:], afterLimit), stdoutExcerpt(actual[offset:], afterLimit)),
+	}
+}
+
+// Show the differing byte separately so length, invisible separators and
+// binary bytes cannot look identical in a terminal.
+func stdoutExcerpt(data []byte, limit int) string {
+	if len(data) == 0 {
+		return "<EOF>"
+	}
+	end := min(len(data), limit)
+	var rest string
+	if end > 1 {
+		rest = " " + strconv.Quote(string(data[1:end]))
+	}
+	if len(data) > limit {
+		rest += " ..."
+	}
+	return strconv.Quote(string(data[:1])) + rest
 }

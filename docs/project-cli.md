@@ -92,7 +92,11 @@ files = ["tests/read_bad_save.aev"]
 
 The stdout fixture is a regular file inside the project. Its bytes, including
 the final newline, must match exactly. Output is checked rather than printed
-when this expectation is set. Stderr is unchanged. The capture limit is
+when this expectation is set. On a mismatch, stderr shows the first differing
+line and byte column (both starting at 1), short surrounding context, and
+`- want` / `+ got` excerpts. The first quoted byte is the one that differs;
+escape sequences make control and binary bytes visible, and `<EOF>` denotes
+the end of output. Program stderr is still passed through. The capture limit is
 4 MiB per test; an oversized response fails. If an exit status is not listed,
 the test must exit normally with zero as before. A signal, timeout, or compiler
 failure does not satisfy an expected exit status.
