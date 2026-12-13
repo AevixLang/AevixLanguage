@@ -25,3 +25,16 @@ def test_multiline_function_signature_is_indexed_once():
 def test_incomplete_signature_is_an_error():
     with pytest.raises(ValueError, match="ended before its body"):
         list(MODULE["logical_declarations"]("pub func broken(\n", "stdlib/broken.aev"))
+
+
+def test_constrained_type_parameters_stay_in_signature():
+    lines = list(MODULE["logical_declarations"](
+        "pub func map_put<K: MapKey,V>(m: ref Map<K,V>,\n"
+        "  key: K, value: V): Result<MapWrite, MapError> {\n",
+        "stdlib/hash_map.aev",
+    ))
+    assert MODULE["FUNCTION"].match(lines[0])[0].strip() == (
+        "pub func map_put<K: MapKey,V>(m: ref Map<K,V>, key: K, value: V): Result<MapWrite, MapError>"
+    )
+    declaration = MODULE["TYPE"].match("pub struct Map<K: MapKey,V> { slots: K[] }")
+    assert declaration.groups() == ("Map", "<K: MapKey,V>")
