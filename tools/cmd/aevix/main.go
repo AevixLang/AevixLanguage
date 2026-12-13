@@ -585,6 +585,13 @@ func main() {
 	}
 
 	switch cmd {
+	case "json-codec":
+		if err := executeJSONCodec(cmdArgs, os.Stdout); errors.Is(err, flag.ErrHelp) {
+			fmt.Println(jsonCodecUsage)
+		} else if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "workspace":
 		if err := executeWorkspace(cmdArgs, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -794,6 +801,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Commands:")
 	fmt.Fprintln(os.Stderr, "  workspace list|check|build|test|sync  Work with explicitly listed projects")
+	fmt.Fprintln(os.Stderr, "  json-codec --root RECORD MODEL.aev  Generate a typed JSON codec")
 	fmt.Fprintln(os.Stderr, "  fmt [--stdin | [--check] [FILE]]  Format Aevix source files")
 	fmt.Fprintln(os.Stderr, "  --version | doctor      Show version or check the compiler installation")
 	fmt.Fprintln(os.Stderr, "  new <name>               Create a project with source and tests")
