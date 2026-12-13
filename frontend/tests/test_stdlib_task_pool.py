@@ -125,3 +125,54 @@ def test_pool_native_cooperative_cancellation(tmp_path):
         timeout=30, check=True,
     )
     subprocess.run([exe], timeout=15, check=True)
+
+
+@pytest.mark.parametrize("extra", [
+    ["--mode", "debug"], ["--mode", "release"], ["--mode", "release", "--sos"],
+])
+def test_native_cooperative_callback(tmp_path, extra):
+    source = """
+import "std:task" as task;
+func worker(n: i64): i64 {
+    if (task_cancel_pending()) { return to_i64(-1); }
+    return n + to_i64(2);
+}
+print task_cancel_pending();
+let p = task.open(1, 1);
+defer task.close_on_exit(p);
+let first = task_submit_cooperative_i64(p, worker, to_i64(40));
+let out: i64 = to_i64(-99);
+let firstDone = task.wait_i64_for(p, first, 60000, ref out);
+print firstDone == task.WaitStatus.Ready, out;
+let next = task_submit_cooperative_i64(p, worker, to_i64(50));
+let cancel = task.request_cancel(p, next);
+out = to_i64(-99);
+let done = task.wait_i64_for(p, next, 60000, ref out);
+if (cancel == task.CancelStatus.TooLate) {
+    print done == task.WaitStatus.Ready && out == to_i64(52);
+} else {
+    print done == task.WaitStatus.Canceled && out == to_i64(-99);
+}
+print task.request_cancel(p, next) == task.CancelStatus.InvalidHandle;
+"""
+    (tmp_path / "main.aev").write_text(source)
+    (tmp_path / "aevix.toml").write_text('[build]\nentry = "main.aev"\n')
+    exe = tmp_path / "run"
+    p = subprocess.run([CLI, "build", *extra, "-o", exe], cwd=tmp_path, capture_output=True, timeout=60)
+    assert p.returncode == 0, p.stderr.decode(errors="replace")
+    for _ in range(10):
+        p = subprocess.run([exe], capture_output=True, timeout=10)
+        assert (p.returncode, p.stdout, p.stderr) == (0, b"false\ntrue 42\ntrue\ntrue\n", b"")
+
+
+@pytest.mark.parametrize(("body", "call", "message"), [
+    ("if (task_cancel_pending()) { return to_i64(0); } return n;", "task_submit_i64(1, worker, to_i64(2));", "eligible local scalar"),
+    ("print n; return n;", "task_submit_cooperative_i64(1, worker, to_i64(2));", "eligible local scalar"),
+    ("while (!task_cancel_pending()) {} return n;", "task_submit_cooperative_i64(1, worker, to_i64(2));", "eligible local scalar"),
+    ("return n;", "task_cancel_pending(1);", "takes no arguments"),
+])
+def test_cooperative_scalar_boundary(tmp_path, body, call, message):
+    source = tmp_path / "boundary.aev"
+    source.write_text(f"func worker(n: i64): i64 {{ {body} }}\n{call}\n")
+    p = subprocess.run([CLI, "check", source], capture_output=True, text=True, timeout=25)
+    assert p.returncode != 0 and message in p.stderr, p

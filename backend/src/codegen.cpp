@@ -1230,6 +1230,7 @@ std::string CodeGenerator::expr_type_name(const std::shared_ptr<Expr>& e) {
             {"task_pair_i64", "int"},
             {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"},
             {"task_wait_i64_for", "int"}, {"task_pool_close", "int"},
+            {"task_submit_cooperative_i64", "int"}, {"task_request_cancel", "int"}, {"task_cancel_pending", "bool"},
             {"len", "int"}, {"argc", "int"}, {"arg", "string"}, {"read", "string"},
             {"arena_epoch_id", "i64"},
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
@@ -3181,6 +3182,12 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
             error("abs() requires an int or float");
         }
 
+        if (call->callee=="task_cancel_pending") {
+            if (!call->args.empty() || !call->explicit_ref_args.empty()) error("task_cancel_pending takes no arguments");
+            auto* i32=builder->getInt32Ty();
+            auto poll=module->getOrInsertFunction("__aevix_task_cancel_pending",llvm::FunctionType::get(i32,false));
+            return builder->CreateICmpNE(builder->CreateCall(poll),builder->getInt32(0),"task.cancel.pending");
+        }
         if (auto signature=aevix_task_policy::pool_args(call->callee); !signature.empty()) {
             using A = aevix_task_policy::PoolArg;
             std::vector<size_t> refs;
@@ -3197,8 +3204,9 @@ llvm::Value* CodeGenerator::generate_expr(const std::shared_ptr<Expr>& expr) {
                 llvm::Value* value=nullptr;
                 llvm::Type* type=nullptr;
                 const auto* var=dynamic_cast<const Variable*>(call->args[i].get());
-                if(signature[i]==A::worker) {
-                    if(!var || !scalar_task_functions_.count(var->name))
+                if(signature[i]==A::worker || signature[i]==A::cooperative_worker) {
+                    const auto& eligible=signature[i]==A::worker ? scalar_task_functions_ : cooperative_task_functions_;
+                    if(!var || !eligible.count(var->name))
                         error("ineligible "+call->callee+" worker");
                     type=ptr;
                     value=functions.at(var->name);
@@ -5188,6 +5196,7 @@ void CodeGenerator::generate_program(const Program& program,
         if (stmt->kind == Stmt::Kind::FuncDecl && stmt->func_decl) {
             declare_func(*stmt->func_decl);
             if (aevix_task_policy::admits(*stmt->func_decl)) scalar_task_functions_.insert(stmt->func_decl->name);
+            if (aevix_task_policy::admits(*stmt->func_decl,true)) cooperative_task_functions_.insert(stmt->func_decl->name);
         }
     }
     for (const auto& declaration : native) {

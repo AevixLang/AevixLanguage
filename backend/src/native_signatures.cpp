@@ -54,7 +54,7 @@ bool reserved_native_symbol(std::string_view name) {
         "time_monotonic_ns", "time_sleep_ns",
         "time_realtime_raw",
         "math_sadd_overflow_raw", "math_smul_overflow_raw", "math_fma_raw",
-        "task_pair_i64", "task_pool_open", "task_submit_i64", "task_cancel", "task_take_i64", "task_wait_i64_for", "task_pool_close", "len", "argc", "arg", "read", "write", "input", "file_open", "file_create",
+        "task_pair_i64", "task_pool_open", "task_submit_i64", "task_cancel", "task_take_i64", "task_wait_i64_for", "task_pool_close", "task_submit_cooperative_i64", "task_cancel_pending", "task_request_cancel", "len", "argc", "arg", "read", "write", "input", "file_open", "file_create",
         "file_next", "file_status", "file_close", "file_put", "file_stdin", "stdout_put",
         "terminal_stdout_is_tty", "terminal_stdout_size",
         "process_capture_raw",

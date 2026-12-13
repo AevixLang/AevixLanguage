@@ -18,3 +18,14 @@ pub func wait_i64_for(pool: int, job: int, timeout_ms: int, result: ref i64): Wa
     if (code == -3) { return WaitStatus.Unavailable; }
     return WaitStatus.SystemError;
 }
+
+// A running opt-in callback keeps its slot until it really returns.
+pub enum CancelStatus { TooLate, QueuedCanceled, Requested, InvalidHandle, Unavailable }
+pub func request_cancel(pool: int, job: int): CancelStatus {
+    let code = task_request_cancel(pool, job);
+    if (code == 0) { return CancelStatus.TooLate; }
+    if (code == 1) { return CancelStatus.QueuedCanceled; }
+    if (code == 2) { return CancelStatus.Requested; }
+    if (code == -2) { return CancelStatus.InvalidHandle; }
+    return CancelStatus.Unavailable;
+}

@@ -462,6 +462,7 @@ private:
             {"task_pair_i64", "int"},
             {"task_pool_open", "int"}, {"task_submit_i64", "int"}, {"task_cancel", "int"}, {"task_take_i64", "int"},
             {"task_wait_i64_for", "int"}, {"task_pool_close", "int"},
+            {"task_submit_cooperative_i64", "int"}, {"task_request_cancel", "int"}, {"task_cancel_pending", "bool"},
             {"file_open", "int"}, {"file_create", "int"}, {"file_next", "string"},
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
@@ -1190,6 +1191,11 @@ std::string Checker::check_call(Call* c) {
             return type;
         }
     }
+    if (c->callee=="task_cancel_pending") {
+        if (!c->args.empty() || !c->explicit_ref_args.empty())
+            error("task_cancel_pending takes no arguments", c->line,c->col);
+        return "bool";
+    }
     if (auto signature=aevix_task_policy::pool_args(c->callee); !signature.empty()) {
         using A = aevix_task_policy::PoolArg;
         std::vector<size_t> refs;
@@ -1202,12 +1208,12 @@ std::string Checker::check_call(Call* c) {
         for (size_t i=0;i<signature.size();++i) {
             const auto* arg=c->args[i].get();
             const auto* name=dynamic_cast<const Variable*>(arg);
-            if (signature[i]==A::worker) {
+            if (signature[i]==A::worker || signature[i]==A::cooperative_worker) {
                 const FuncDecl* worker=nullptr;
                 if(name) for(const auto& stmt:program_.body)
                     if(stmt->kind==Stmt::Kind::FuncDecl && stmt->func_decl->name==name->name)
                         worker=stmt->func_decl.get();
-                if(!worker || !aevix_task_policy::admits(*worker))
+                if(!worker || !aevix_task_policy::admits(*worker,signature[i]==A::cooperative_worker))
                     error(c->callee+" worker must be an eligible local scalar i64(i64) function",arg->line,arg->col);
             } else {
                 const auto type=infer(c->args[i].get());
