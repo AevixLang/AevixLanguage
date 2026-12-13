@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-CLI = ROOT / "aevix"
+CLI = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / "aevix"))
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX files")
 
 

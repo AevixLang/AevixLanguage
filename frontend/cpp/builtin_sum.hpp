@@ -39,8 +39,8 @@ inline bool is_builtin_sum(const std::string& kind) {
     return kind == "Result" || kind == "Option";
 }
 
-// The parser restricts arguments to non-generic types. This helper decodes
-// its canonical spelling after import aliases have rewritten ordinary types.
+// Split only top-level commas. The grammar limits nesting to a single
+// Option within a Result; the helper also bounds parsing of internal input.
 inline std::optional<BuiltinSum> read_applied_type(const std::string& text) {
     const auto left = text.find('<');
     if (left == std::string::npos || text.back() != '>') return {};
@@ -49,15 +49,20 @@ inline std::optional<BuiltinSum> read_applied_type(const std::string& text) {
     if (result.kind.empty()) return {};
     std::size_t next = left + 1;
     const auto end = text.size() - 1;
-    while (next < end) {
-        const auto comma = text.find(',', next);
-        const auto stop = comma == std::string::npos ? end : comma;
-        const auto arg = text.substr(next, stop - next);
-        if (arg.empty() || arg.find_first_of("<>") != std::string::npos) return {};
-        result.arguments.push_back(arg);
-        next = stop + 1;
+    unsigned depth = 0;
+    for (auto i = next; i <= end; ++i) {
+        const auto c = text[i];
+        if (i == end || (c == ',' && depth == 0)) {
+            if (depth != 0 || i == next || result.arguments.size() == 4) return {};
+            result.arguments.push_back(text.substr(next, i - next));
+            next = i + 1;
+        } else if (c == '<') {
+            if (++depth > 1) return {};
+        } else if (c == '>') {
+            if (depth == 0) return {};
+            --depth;
+        }
     }
-    if (result.arguments.empty() || result.arguments.size() > 4) return {};
     return result;
 }
 

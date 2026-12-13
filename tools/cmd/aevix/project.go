@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,6 +16,7 @@ type projectConfig struct {
 	root       string
 	entry      string
 	tests      []string
+	expect     map[string]projectTestExpectation
 	linkFiles  []string
 	signatures map[string]nativeSignature
 }
@@ -71,11 +71,17 @@ func parseProjectManifest(data []byte) (projectConfig, error) {
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section = strings.TrimSpace(line[1 : len(line)-1])
-			if section == "build" || section == "test" || section == "native" {
+			if section == "build" || section == "test" || section == "native" || section == "test.stdout" || section == "test.exit" {
 				if seen[section] {
 					return cfg, fmt.Errorf("line %d: duplicate [%s] section", i+1, section)
 				}
 				seen[section] = true
+			}
+			continue
+		}
+		if section == "test.stdout" || section == "test.exit" {
+			if err := cfg.parseTestExpectation(section, line); err != nil {
+				return cfg, fmt.Errorf("line %d: %w", i+1, err)
 			}
 			continue
 		}
@@ -265,7 +271,12 @@ func executeBuild(opts buildOptions) error {
 			return fmt.Errorf("output path %q would overwrite native link input", out)
 		}
 	}
-	if err := publishExecutable(program, out); err != nil {
+	if opts.profile.debug && runtime.GOOS == "darwin" {
+		err = publishDarwinDebugExecutable(program, out)
+	} else {
+		err = publishExecutable(program, out)
+	}
+	if err != nil {
 		return fmt.Errorf("write executable %q: %w", out, err)
 	}
 	fmt.Fprintln(os.Stdout, out)
@@ -336,7 +347,21 @@ func executeRun(opts runOptions) error {
 	return runToolIn(workDir, program, opts.args...)
 }
 
-func executeProjectTests() error {
+type projectTestReport struct {
+	Schema int                 `json:"schema"`
+	Passed int                 `json:"passed"`
+	Failed int                 `json:"failed"`
+	Tests  []projectTestResult `json:"tests"`
+}
+
+type projectTestResult struct {
+	File    string `json:"file"`
+	Status  string `json:"status"`
+	Stage   string `json:"stage,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func executeProjectTests(options projectTestOptions) error {
 	project, err := loadProject(workDir)
 	if err != nil {
 		return err
@@ -344,8 +369,15 @@ func executeProjectTests() error {
 	if len(project.tests) == 0 {
 		return fmt.Errorf("list at least one project test in [test] files")
 	}
-	sources := make([]string, 0, len(project.tests))
+	type testSource struct {
+		label, source string
+		expect        projectTestExpectation
+		stdout        []byte
+	}
+	selected := make([]testSource, 0, len(project.tests))
 	seen := make(map[string]bool)
+	listed := make(map[string]bool)
+	expectationBytes := 0
 	for _, path := range project.tests {
 		source, err := project.resolveSource(path)
 		if err != nil {
@@ -355,34 +387,68 @@ func executeProjectTests() error {
 			return fmt.Errorf("duplicate test %q", path)
 		}
 		seen[source] = true
-		sources = append(sources, source)
+		key := filepath.Clean(path)
+		listed[key] = true
+		if options.matches(path) {
+			expect := project.expect[key]
+			stdout, err := project.expectedTestStdout(expect)
+			if err != nil {
+				return fmt.Errorf("test %q: %w", path, err)
+			}
+			expectationBytes += len(stdout)
+			if expectationBytes > 64<<20 {
+				return fmt.Errorf("selected stdout fixtures exceed 64 MiB; use --filter")
+			}
+			selected = append(selected, testSource{label: path, source: source, expect: expect, stdout: stdout})
+		}
+	}
+	for path := range project.expect {
+		if !listed[path] {
+			return fmt.Errorf("test expectation %q has no corresponding entry in [test] files", path)
+		}
+	}
+	if len(selected) == 0 {
+		return fmt.Errorf("no project tests match %q", options.filter)
 	}
 	linkFiles, err := project.resolveLinkFiles()
 	if err != nil {
 		return err
 	}
 	workDir = project.root
-	failures := 0
-	for i, source := range sources {
-		label := project.tests[i]
-		program, err := buildProject(source, false, "", false, false, profileOptions{}, os.Stderr, true, nativeBuildInputs{linkFiles, project.signatures})
+	report := projectTestReport{Schema: 1, Tests: make([]projectTestResult, 0, len(selected))}
+	testOutput := os.Stdout
+	if options.format == "json" {
+		testOutput = os.Stderr
+	}
+	for _, test := range selected {
+		label := test.label
+		result := projectTestResult{File: filepath.ToSlash(filepath.Clean(label)), Status: "passed"}
+		program, err := buildProject(test.source, false, "", false, false, profileOptions{}, os.Stderr, true, nativeBuildInputs{linkFiles, project.signatures})
+		failureStage := "build"
 		if err == nil {
-			cmd := exec.Command(program)
-			cmd.Dir, cmd.Stdout, cmd.Stderr = project.root, os.Stdout, os.Stderr
-			err = cmd.Run()
+			failureStage = "run"
+			err = runProjectTestWithExpectation(program, project.root, options.timeout, test.expect, test.stdout, testOutput)
 			_ = os.RemoveAll(filepath.Dir(program))
 		}
 		if err != nil {
-			failures++
+			report.Failed++
+			result.Status, result.Stage, result.Message = "failed", failureStage, err.Error()
 			fmt.Fprintf(os.Stderr, "FAIL %s: %v\n", label, err)
 		} else {
+			report.Passed++
 			fmt.Fprintf(os.Stderr, "PASS %s\n", label)
 		}
+		report.Tests = append(report.Tests, result)
 	}
-	if failures > 0 {
-		return fmt.Errorf("%d of %d tests failed", failures, len(sources))
+	if options.format == "json" {
+		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			return fmt.Errorf("write test report: %w", err)
+		}
 	}
-	fmt.Fprintf(os.Stderr, "%d project tests passed\n", len(sources))
+	if report.Failed > 0 {
+		return fmt.Errorf("%d of %d tests failed", report.Failed, len(selected))
+	}
+	fmt.Fprintf(os.Stderr, "%d project tests passed\n", len(selected))
 	return nil
 }
 

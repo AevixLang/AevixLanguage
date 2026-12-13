@@ -267,3 +267,4 @@ struct Program {
 
 
 Program parse_json(const std::string& filename);
+std::vector<std::string> require_ast_sources(const std::string& filename, std::size_t count);

@@ -351,6 +351,15 @@ private:
         return true;
     }
 
+    bool is_defer_value_type(const std::string& type) const {
+        if (is_numeric(type) || type == "bool") return true;
+        const auto record = structs_.find(type);
+        if (record == structs_.end() || record->second.fields.empty() || record->second.fields.size() > 8)
+            return false;
+        return std::all_of(record->second.fields.begin(), record->second.fields.end(),
+            [](const auto& field) { return is_numeric(field.var_type) || field.var_type == "bool"; });
+    }
+
     // True when the type references arena-allocated memory (slices, arrays,
     // strings, or structs containing such fields). Register-only types
     // (int, float, bool, enum) are safe to return from epochs.
@@ -453,7 +462,8 @@ private:
             {"file_status", "int"}, {"file_close", "bool"}, {"file_put", "bool"},
             {"file_stdin", "int"}, {"stdout_put", "bool"}, {"file_replace", "bool"},
             {"terminal_stdout_is_tty", "bool"}, {"terminal_stdout_size", "i64"},
-            {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"},
+            {"terminal_keys_open", "int"}, {"terminal_keys_close", "bool"}, {"terminal_keys_read", "int"}, {"terminal_keys_read_status", "int"},
+            {"process_capture_raw", "string"},
             {"file_atomic_open", "int"}, {"file_atomic_commit", "bool"},
             {"file_contents", "string"},
             {"file_open_checked", "int"}, {"file_chunk", "string"},
@@ -1262,7 +1272,22 @@ std::string Checker::check_call(Call* c) {
             }
             return bi->second;
         }
-        if (name == "terminal_keys_open" || name == "terminal_keys_close" || name == "terminal_keys_read") {
+        if (name == "process_capture_raw") {
+            if (c->args.size() != 4) {
+                error("process_capture_raw() expects an executable, string[] arguments, timeout and limit", c->line, c->col);
+                return "string";
+            }
+            if (infer(c->args[0].get()) != "string" || !assignable_expr("string[]", c->args[1].get()))
+                error("process_capture_raw() expects a string executable and string[] arguments", c->line, c->col);
+            for (std::size_t i = 2; i < 4; ++i) {
+                const auto type = infer(c->args[i].get());
+                if (type != "int" && type != "i32")
+                    error("process_capture_raw() timeout and limit must be int", c->line, c->col);
+            }
+            return "string";
+        }
+        if (name == "terminal_keys_open" || name == "terminal_keys_close" || name == "terminal_keys_read" ||
+            name == "terminal_keys_read_status") {
             const size_t count = name == "terminal_keys_open" ? 0 : (name == "terminal_keys_close" ? 1 : 2);
             if (c->args.size() != count) {
                 error(name + "() expects " + std::to_string(count) + " argument(s)", c->line, c->col);
@@ -1766,8 +1791,9 @@ void Checker::check_stmt(Stmt& s) {
             break;
         }
         for (const auto& param : found->second.params) {
-            if (param.is_ref || (!is_numeric(param.var_type) && param.var_type != "bool")) {
-                error("defer parameters must be numeric or bool and passed by value", s.line, s.col);
+            if (param.is_ref || !is_defer_value_type(param.var_type)) {
+                error("defer parameters must be numeric or bool and passed by value, "
+                      "or flat records of up to eight such fields passed by value", s.line, s.col);
                 break;
             }
         }
@@ -1917,14 +1943,18 @@ bool Checker::run() {
     }
     // Validate after collecting all enum declarations so nominal error kinds
     // are independent of source/module order. Records are allowed only
-    // when all their fields are primitive or unit enum values; nested
-    // sums and recursive by-value layouts remain outside this contract.
+    // when all their fields are primitive or unit enum values. Only the
+    // built-in Result may nest Option in its successful payload.
     for (size_t i = 0; i < program_.body.size(); ++i) {
         const auto& stmt = *program_.body[i];
         if (stmt.kind != Stmt::Kind::EnumDecl || !stmt.enum_decl) continue;
         current_file_ = source_for(i);
-        for (const auto& payload : stmt.enum_decl->payload_types) {
-            if (payload.empty() || is_primitive(payload) ||
+        for (std::size_t j = 0; j < stmt.enum_decl->payload_types.size(); ++j) {
+            const auto& payload = stmt.enum_decl->payload_types[j];
+            const bool optional_success = j == 0 &&
+                aevix_builtin_sum::is_kind(stmt.enum_decl->name, "Result") &&
+                aevix_builtin_sum::is_kind(payload, "Option") && payload_enums_.count(payload);
+            if (optional_success || payload.empty() || is_primitive(payload) ||
                 (is_slice(payload) && is_primitive(element_type(payload))) ||
                 (enums_.count(payload) && !payload_enums_.count(payload)) ||
                 is_plain_payload_record(payload))

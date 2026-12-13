@@ -1,0 +1,27 @@
+import "job_policy:main" as job;
+import "std:json" as json;
+
+if (argc() < 2) {
+    stderr_line("Usage: jobcheck TIMEOUT_MS /path/to/program [args...]");
+    exit(2);
+}
+let timeout_text = arg(0);
+let timeout = json.json_as_i64(timeout_text, json.json_parse(timeout_text));
+if (timeout.error != 0 || timeout.value <= to_i64(0) || timeout.value > to_i64(60000)) {
+    stderr_line("TIMEOUT_MS must be an integer from 1 to 60000.");
+    exit(2);
+}
+let args = new string [argc() - 2];
+for i in 0..<len(args) { args[i] = arg(i + 2); }
+let result = job.check(arg(1), args, to_i32(timeout.value));
+stdout_put(result.output);
+if (result.errors != "") { stderr_line(result.errors); }
+match (result.state) {
+    case job.JobState.Complete: { exit(0); }
+    case job.JobState.Nonzero: { exit(result.detail); }
+    case job.JobState.Deadline: { stderr_line("jobcheck: timed out"); exit(124); }
+    case job.JobState.OutputLimit: { stderr_line("jobcheck: output limit exceeded"); exit(125); }
+    case job.JobState.LaunchFailed: { stderr_line("jobcheck: launch failed"); exit(126); }
+    case job.JobState.Stopped: { stderr_line("jobcheck: child stopped by signal"); exit(125); }
+    case job.JobState.Invalid: { stderr_line("jobcheck: invalid executable or arguments"); exit(2); }
+}

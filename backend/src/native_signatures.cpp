@@ -12,7 +12,8 @@ static constexpr size_t max_signature_bytes = 64 * 1024;
 static constexpr size_t max_symbols = 64;
 static constexpr size_t max_params = 16;
 
-NativeDriverArgs parse_native_driver_args(int argc, char** argv, bool allow_json_diagnostics) {
+NativeDriverArgs parse_native_driver_args(int argc, char** argv, bool allow_json_diagnostics,
+                                          bool allow_source_debug) {
     NativeDriverArgs args;
     int offset = 2;
     if (offset < argc && std::string_view(argv[offset]).substr(0, 1) != "-") {
@@ -24,6 +25,8 @@ NativeDriverArgs parse_native_driver_args(int argc, char** argv, bool allow_json
             args.signatures = argv[offset++];
         } else if (option == "--json-diagnostics" && allow_json_diagnostics && !args.json_diagnostics) {
             args.json_diagnostics = true;
+        } else if (option == "--source-debug" && allow_source_debug && !args.source_debug) {
+            args.source_debug = true;
         } else {
             throw std::runtime_error("invalid or duplicate compiler option '" + std::string(option) + "'");
         }
@@ -51,7 +54,8 @@ bool reserved_native_symbol(std::string_view name) {
         "task_pair_i64", "task_pool_open", "task_submit_i64", "task_cancel", "task_take_i64", "task_pool_close", "len", "argc", "arg", "read", "write", "input", "file_open", "file_create",
         "file_next", "file_status", "file_close", "file_put", "file_stdin", "stdout_put",
         "terminal_stdout_is_tty", "terminal_stdout_size",
-        "terminal_keys_open", "terminal_keys_close", "terminal_keys_read",
+        "process_capture_raw",
+        "terminal_keys_open", "terminal_keys_close", "terminal_keys_read", "terminal_keys_read_status",
         "fifo_input_open", "fifo_input_wait", "fifo_input_status", "fifo_input_close", "fifo_input_read",
         "file_replace", "file_atomic_open", "file_atomic_commit", "file_contents",
         "stderr_line", "to_str", "to_int", "to_float", "to_i8", "to_i16", "to_i32",

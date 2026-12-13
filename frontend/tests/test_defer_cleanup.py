@@ -1,13 +1,14 @@
 """Defer captures values now and cleans up on every lexical exit."""
 
 from pathlib import Path
+import os
 import re
 import subprocess
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-CLI = ROOT / "aevix"
+CLI = Path(os.environ.get("AEVIX_TEST_CLI", ROOT / "aevix"))
 
 
 def build(tmp, source, mode="debug", flags=()):
@@ -194,3 +195,36 @@ print run();
     assert calls[0][1] == "20"
     assert calls[2][1] == "10"
     assert calls[1][1] != calls[3][1]
+
+
+@pytest.mark.parametrize("mode", ["debug", "release"])
+def test_defer_captures_flat_record_by_value(tmp_path, mode):
+    result = run(tmp_path, """
+struct Ticket { value: int, warm: bool, weight: f64 }
+func report(ticket: Ticket) {
+    print ticket.value, ticket.warm, ticket.weight;
+}
+func use(): int {
+    let a = Ticket { 7, true, 2.5 };
+    defer report(a);
+    a.value = 99;
+    epoch {
+        defer report(Ticket { 3, false, 1.25 });
+        return 42;
+    }
+}
+print use();
+""", mode)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0, "3 false 1.250000\n7 true 2.500000\n42\n", "",
+    )
+
+
+def test_defer_refuses_record_with_arena_storage(tmp_path):
+    result, binary = build(tmp_path, """
+struct Label { text: string }
+func report(label: Label) { print label.text; }
+defer report(Label { "cannot capture" });
+""")
+    assert result.returncode != 0 and not binary.exists()
+    assert "defer parameters must be numeric or bool and passed by value" in result.stderr

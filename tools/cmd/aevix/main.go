@@ -4,6 +4,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -173,6 +174,9 @@ func buildProject(srcFile string, verbose bool, only string, sos, sosReport bool
 		stages := makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe, progress, profile, inputs.linkFiles, nativeFlags, sosReport)
 		_, err = runStages(stages, verbose, only, progress)
 	}
+	if err == nil && profile.debug && runtime.GOOS == "darwin" {
+		err = runToolOutput(progress, "/usr/bin/dsymutil", progOut, "-o", progOut+".dSYM")
+	}
 	if err != nil {
 		if isolated {
 			_ = os.RemoveAll(buildDir)
@@ -324,7 +328,7 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 		}},
 		{"backend", func() error {
 			// Backend: ast.json -> LLVM IR on stdout, captured to a file
-			return runBackend(backendExe, astPath, irPath, absSrc, sosReport, nativeFlags...)
+			return runBackend(backendExe, astPath, irPath, absSrc, sosReport, profile.debug && (runtime.GOOS == "darwin" || runtime.GOOS == "linux"), nativeFlags...)
 		}},
 		{"opt", func() error {
 			args := []string{"-passes=default<O2>", "-S", irPath, "-o", optPath}
@@ -333,6 +337,9 @@ func makeStages(absSrc, astPath, irPath, objPath, progOut, backendExe, semaExe s
 		{"llc", func() error {
 			// llc: optimized IR -> object file
 			args := []string{"-filetype=obj"}
+			if profile.debug {
+				args = append(args, "-O0")
+			}
 			if runtime.GOOS == "linux" {
 				args = append(args, "-relocation-model=pic")
 			}
@@ -390,12 +397,15 @@ func runFrontend(src, out string, stdout io.Writer) error {
 
 // runBackend emits LLVM IR for astPath. src, when non-empty, is what codegen
 // prints as the source file in its diagnostics.
-func runBackend(backendExe, astPath, irPath, src string, sosReport bool, nativeFlags ...string) error {
+func runBackend(backendExe, astPath, irPath, src string, sosReport, sourceDebug bool, nativeFlags ...string) error {
 	args := []string{astPath}
 	if src != "" {
 		args = append(args, src)
 	}
 	args = append(args, nativeFlags...)
+	if sourceDebug {
+		args = append(args, "--source-debug")
+	}
 	cmd := exec.Command(backendExe, args...)
 	cmd.Dir = rootDir
 	report := "0"
@@ -561,6 +571,16 @@ func main() {
 	}
 
 	switch cmd {
+	case "workspace":
+		if err := executeWorkspace(cmdArgs, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "fmt":
+		if err := executeFormat(cmdArgs, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "new":
 		if err := executeNew(cmdArgs); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -591,11 +611,18 @@ func main() {
 			os.Exit(1)
 		}
 	case "test":
-		if len(cmdArgs) != 0 {
-			fmt.Fprintln(os.Stderr, "Usage: aevix test")
+		options, err := parseProjectTestFlags(cmdArgs)
+		const usage = "Usage: aevix test [--filter GLOB] [--timeout DURATION] [--format text|json]"
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Println(usage)
+			return
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, usage)
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := executeProjectTests(); err != nil {
+		if err := executeProjectTests(options); err != nil {
 			fmt.Fprintln(os.Stderr, "❌ Project test failed:", err)
 			os.Exit(1)
 		}
@@ -740,12 +767,14 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: aevix <command> [arguments]")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Commands:")
+	fmt.Fprintln(os.Stderr, "  workspace list|build|test|sync  Work with explicitly listed projects")
+	fmt.Fprintln(os.Stderr, "  fmt [--stdin | [--check] [FILE]]  Format Aevix source files")
 	fmt.Fprintln(os.Stderr, "  --version | doctor      Show version or check the compiler installation")
 	fmt.Fprintln(os.Stderr, "  new <name>               Create a project with source and tests")
 	fmt.Fprintln(os.Stderr, "  check [file.aev] [--project] [--format json]   Check a file or manifest entry")
 	fmt.Fprintln(os.Stderr, "  build [file.aev] [-o path] [--mode debug|release] [-v] [--stage <name>] [--sos | --sos-report] [--profile-generate | --profile <file>]")
 	fmt.Fprintln(os.Stderr, "  run [file.aev] [-v] [-- args...]    Build and run a source file or manifest entry")
-	fmt.Fprintln(os.Stderr, "  test                    Build and run tests listed in aevix.toml")
+	fmt.Fprintln(os.Stderr, "  test [--filter GLOB] [--timeout DURATION] [--format text|json]  Run project tests")
 	fmt.Fprintln(os.Stderr, "  selftest [pytest args]  Run the compiler internal test suite")
 	fmt.Fprintln(os.Stderr, "  bench                   Time parse/backend/llc/link and save a baseline to notes/benchmarks.md")
 	fmt.Fprintln(os.Stderr, "  clean                   Remove generated build artifacts")

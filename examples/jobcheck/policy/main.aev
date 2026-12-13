@@ -1,0 +1,24 @@
+import "std:process" as process;
+
+pub enum JobState { Complete, Nonzero, Deadline, OutputLimit, LaunchFailed, Stopped, Invalid }
+
+pub struct JobResult {
+    state: JobState,
+    detail: int,
+    output: string,
+    errors: string
+}
+
+pub func check(path: string, args: string [], timeout_ms: int): JobResult {
+    let capture = process.run(path, args, timeout_ms, 65536);
+    let status = match (capture.state) {
+        case process.ProcessState.Exited => JobState.Complete,
+        case process.ProcessState.Signaled => JobState.Stopped,
+        case process.ProcessState.TimedOut => JobState.Deadline,
+        case process.ProcessState.OutputLimit => JobState.OutputLimit,
+        case process.ProcessState.InvalidArgument => JobState.Invalid,
+        default => JobState.LaunchFailed
+    };
+    if (status == JobState.Complete && capture.detail != 0) { status = JobState.Nonzero; }
+    return JobResult { status, capture.detail, capture.stdout, capture.stderr };
+}

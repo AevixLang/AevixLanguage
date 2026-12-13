@@ -3,6 +3,8 @@
 #include <vector>
 #include <stdexcept>
 #include <cstdint>
+#include <cstddef>
+#include <utility>
 
 namespace aevix {
 
@@ -41,11 +43,26 @@ enum class TokType {
     EOF_TOKEN,
 };
 
+// Half-open byte offsets into the original source. Decoded token values
+// cannot reproduce a string's escapes or an f-string's exact spelling.
+struct SourceSpan {
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+
+enum class CommentKind { Line, Block };
+
+struct CommentSpan {
+    SourceSpan span;
+    CommentKind kind;
+};
+
 struct Token {
     TokType type;
     std::string value;
     int line;
     int col;
+    SourceSpan span{};
 };
 
 class Lexer {
@@ -53,14 +70,17 @@ public:
     explicit Lexer(const std::string& source)
         : src(source), pos(0), line(1), col(1) {}
 
-    std::vector<Token> tokenize() {
+    std::vector<Token> tokenize(std::vector<CommentSpan>* comments = nullptr) {
         std::vector<Token> tokens;
         while (pos < src.size()) {
-            skip_whitespace_and_comments();
+            skip_whitespace_and_comments(comments);
             if (pos >= src.size()) break;
-            tokens.push_back(next_token());
+            const auto begin = pos;
+            auto token = next_token();
+            token.span = {begin, pos};
+            tokens.push_back(std::move(token));
         }
-        tokens.push_back({TokType::EOF_TOKEN, "", line, col});
+        tokens.push_back({TokType::EOF_TOKEN, "", line, col, {pos, pos}});
         return tokens;
     }
 
@@ -79,15 +99,20 @@ private:
         return c;
     }
 
-    void skip_whitespace_and_comments() {
+    void skip_whitespace_and_comments(std::vector<CommentSpan>* comments) {
         while (pos < src.size()) {
             char c = peek();
             if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
                 advance();
             } else if (c == '/' && peek2() == '/') {
-                // line comment
+                const auto begin = pos;
                 while (pos < src.size() && peek() != '\n') advance();
+                if (comments) {
+                    const auto end = peek() == '\n' && src[pos - 1] == '\r' ? pos - 1 : pos;
+                    comments->push_back({{begin, end}, CommentKind::Line});
+                }
             } else if (c == '/' && peek2() == '*') {
+                const auto begin = pos;
                 const int start_line = line;
                 const int start_col = col;
                 advance();
@@ -100,6 +125,7 @@ private:
                 }
                 advance();
                 advance();
+                if (comments) comments->push_back({{begin, pos}, CommentKind::Block});
             } else {
                 break;
             }

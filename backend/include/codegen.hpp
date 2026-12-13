@@ -2,6 +2,7 @@
 #include "json_reader.hpp"
 #include "native_signatures.hpp"
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <map>
@@ -149,6 +150,7 @@ private:
     struct DeferredCall {
         llvm::FunctionCallee function;
         std::vector<llvm::Value*> args;
+        llvm::DebugLoc location;
     };
     struct CleanupFrame {
         llvm::Value* epoch_token = nullptr;
@@ -192,6 +194,24 @@ private:
     int current_line = 0;
     int current_col = 0;
     std::string current_file = "input.aev";
+    std::unique_ptr<llvm::DIBuilder> debug_info_;
+    std::vector<std::string> debug_sources_;
+    std::string debug_source_;
+    std::map<std::string, llvm::DIFile*> debug_files_;
+    std::map<std::string, llvm::DIType*> debug_record_types_;
+    std::map<std::string, std::pair<std::string, unsigned>> debug_record_sites_;
+    std::map<std::pair<llvm::DILocalScope*, llvm::DIFile*>, llvm::DILexicalBlockFile*> debug_scopes_;
+    llvm::DILocalScope* debug_scope_ = nullptr;
+    std::size_t debug_scope_depth_ = 0;
+    llvm::DIFile* debug_file(const std::string& source);
+    void debug_function(llvm::Function* function, const std::string& source, unsigned line);
+    void debug_statement(const Stmt& statement);
+    llvm::DIType* debug_scalar_type(const std::string& name, llvm::Type* ty);
+    llvm::DIType* debug_record_type(const std::string& name, llvm::Type* ty);
+    void debug_variable(const std::string& name, const std::string& type_name,
+                        llvm::Value* storage, unsigned parameter = 0);
+    void debug_local(const std::string& name);
+
 
     void push_scope();
     void pop_scope();
@@ -323,6 +343,7 @@ public:
     // Driver-supplied source name for error(); without it every diagnostic
     // points at the "input.aev" placeholder.
     void set_file(const std::string& f) { current_file = f; }
+    void enable_source_debug(std::vector<std::string> sources);
 
     void generate_program(const Program& program,
                           const aevix::NativeSignatures& native = {});

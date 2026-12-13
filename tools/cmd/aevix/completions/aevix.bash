@@ -12,9 +12,11 @@ _aevix_complete() {
     action=${COMP_WORDS[start+1]}
     section=${COMP_WORDS[start+2]}
     if (( COMP_CWORD == start )); then
-        options='new build run test check doctor clean bench pkg cache toolchain update completions --version'
+        options='new build run test check fmt workspace doctor clean bench pkg cache toolchain update completions --version'
     elif [[ $previous == --format && $cmd == check ]]; then
         options='json'
+    elif [[ $previous == --format && $cmd == test ]]; then
+        options='text json'
     elif [[ $previous == --mode && $cmd == build ]]; then
         options='debug release'
     elif [[ $previous == --stage && $cmd == build ]]; then
@@ -29,6 +31,9 @@ _aevix_complete() {
             build) options='-o -v --mode --stage --sos --sos-report --profile-generate --profile' ;;
             check) options='--project --format' ;;
             run) options='-v --sos --' ;;
+            fmt) options='--check --stdin --help' ;;
+            test) options='--filter --timeout --format --help' ;;
+            workspace) options='list build test sync' ;;
         esac
     elif [[ $cmd == pkg && $action == cache ]] && (( COMP_CWORD == start+2 )); then
         options='info path list clean'
@@ -44,6 +49,10 @@ _aevix_complete() {
             build/*) options='-o -v --mode --stage --sos --sos-report --profile-generate --profile' ;;
             check/*) options='--project --format' ;;
             run/*) options='-v --sos --' ;;
+            fmt/*) options='--check --stdin --help' ;;
+            test/*) options='--filter --timeout --format --help' ;;
+            workspace/sync/*) options='--member --locked --offline' ;;
+            workspace/*) options='--member' ;;
         esac
     fi
     if [[ -n $options ]]; then
